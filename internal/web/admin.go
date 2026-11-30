@@ -609,7 +609,7 @@ func (s *Server) handleHostingSettingsSave(w http.ResponseWriter, r *http.Reques
 		IPv6: strings.TrimSpace(r.FormValue("ipv6")), Nameservers: netacl.Split(r.FormValue("nameservers")), Hostmaster: strings.TrimSpace(r.FormValue("hostmaster")),
 		DefaultPHP: r.FormValue("default_php"), ACME: strings.TrimSpace(r.FormValue("acme")), ACMEEmail: strings.TrimSpace(r.FormValue("acme_email")),
 		GraceDays: formInt(r, "grace_days"), PanelURL: strings.TrimSpace(r.FormValue("panel_url")), SPF: strings.TrimSpace(r.FormValue("spf")),
-		Secondaries: netacl.Split(r.FormValue("secondaries"))}
+		Secondaries: netacl.Split(r.FormValue("secondaries")), NoHTTP2: r.FormValue("http2") != "on"}
 	if h.ACME == "custom" {
 		h.ACME = strings.TrimSpace(r.FormValue("acme_url"))
 	}
@@ -617,7 +617,8 @@ func (s *Server) handleHostingSettingsSave(w http.ResponseWriter, r *http.Reques
 		s.showHostingSettings(w, r, http.StatusBadRequest, h, err.Error())
 		return
 	}
-	h.Catalog = s.hostingSettings(r.Context()).Catalog // fixed once chosen: DNS-only servers consume it by name
+	old := s.hostingSettings(r.Context())
+	h.Catalog = old.Catalog // fixed once chosen: DNS-only servers consume it by name
 	if h.Catalog == "" && len(h.Secondaries) > 0 {
 		h.Catalog = catalogName(h)
 	}
@@ -631,6 +632,11 @@ func (s *Server) handleHostingSettingsSave(w http.ResponseWriter, r *http.Reques
 	}
 	s.cspForget()
 	s.audit(r, "settings.hosting", "settings", "mode %s, server %s, %s, name servers %s, certificates %q", h.Mode, h.ServerName, h.IPv4, strings.Join(h.Nameservers, " "), h.ACME)
+	if old.NoHTTP2 != h.NoHTTP2 {
+		s.audit(r, "settings.http2", "settings", "HTTP/2 on the websites: %s", map[bool]string{false: "on", true: "off"}[h.NoHTTP2])
+		by := actor(r)
+		s.background(r.Context(), func(bg context.Context) { _ = s.reapplyTLSSites(bg, by) })
+	}
 	if err := s.call(r.Context(), actor(r), "dns.secondaries", map[string]any{"ips": h.Secondaries, "catalog": h.Catalog}, nil); err != nil {
 		s.redirectErr(w, r, "/settings/hosting", storeErr(err))
 		return

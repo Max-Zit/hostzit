@@ -146,6 +146,12 @@ func TestNginxSite(t *testing.T) {
 	if strings.Count(out, "{") != strings.Count(out, "}") {
 		t.Fatal("unbalanced braces")
 	}
+	// the server-wide switch takes HTTP/2 away, HTTP/3 and HTTP/1.1 stay
+	s.NoHTTP2 = true
+	if out, _ := NginxSite(s); strings.Contains(out, "http2") || !strings.Contains(out, "listen 443 quic;") || !strings.Contains(out, "server_name ") {
+		t.Fatalf("HTTP/2 switched off:\n%s", out)
+	}
+	s.NoHTTP2 = false
 	z, err := CacheZoneConf(s)
 	if err != nil || !strings.Contains(z, "keys_zone=hz7:512k") || !strings.Contains(z, "/var/cache/hostzit/pages/7 ") {
 		t.Fatal(z, err)

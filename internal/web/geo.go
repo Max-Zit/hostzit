@@ -163,6 +163,23 @@ func (s *Server) reapplyGeoSites(ctx context.Context, by string) error {
 	return nil
 }
 
+// reapplyTLSSites writes every site with a certificate again (after the
+// server-wide HTTP/2 switch changed).
+func (s *Server) reapplyTLSSites(ctx context.Context, by string) error {
+	sites, err := s.store.Sites(ctx, 0)
+	if err != nil {
+		return err
+	}
+	for _, x := range sites {
+		if x.Spec(false, 0).TLS {
+			if err := s.applySite(ctx, by, x, false); err != nil {
+				s.log.Warn("site config", "site", x.Domain, "err", err)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleGeoSave(w http.ResponseWriter, r *http.Request) {
 	back := "/settings/bruteforce#countries"
 	mode, list, err := geoForm(r)

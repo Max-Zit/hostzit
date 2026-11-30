@@ -24,6 +24,8 @@
     <label>{{.T "Default PHP version"}}<select name="default_php">{{range .Data.PHP}}<option value="{{.}}" {{if eq . $h.DefaultPHP}}selected{{end}}>PHP {{phpfull .}}</option>{{end}}</select></label>
     <label>{{.T "Keep files of terminated customers (days)"}}<input type="number" name="grace_days" value="{{$h.GraceDays}}" min="0" max="365"></label>
   </div>
+  <label class="check"><input type="checkbox" name="http2" {{if not $h.NoHTTP2}}checked{{end}}><span>{{.T "HTTP/2 on all websites"}}</span></label>
+  <p class="muted small">{{.T "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once."}}</p>
 </section>
 <section class="panel">
   <h2>{{template "icon" "network"}}DNS</h2>

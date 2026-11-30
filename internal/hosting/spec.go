@@ -181,6 +181,9 @@ type Site struct {
 	GeoReady bool `json:"geo_ready,omitempty"`
 	// Extras: own error pages, folder listings and file types.
 	Extras SiteExtras `json:"extras,omitempty"`
+	// NoHTTP2: the server switched HTTP/2 off for every site (Settings →
+	// Hosting), e.g. until a hole in nginx's HTTP/2 is patched.
+	NoHTTP2 bool `json:"no_http2,omitempty"`
 }
 
 // Names lists every host name of the site.

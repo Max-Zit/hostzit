@@ -46,6 +46,10 @@ type HostingSettings struct {
 	// Catalog is the catalog zone (RFC 9432) listing every zone of this
 	// server; DNS-only servers follow it. Chosen once, then kept.
 	Catalog string `json:"catalog,omitempty"`
+	// NoHTTP2 switches HTTP/2 off on every website of the server (default on);
+	// for a hole in nginx's HTTP/2 until the fix is installed. Sites keep
+	// HTTP/1.1 and HTTP/3.
+	NoHTTP2 bool `json:"no_http2,omitempty"`
 }
 
 func defaultHosting() HostingSettings {
@@ -217,6 +221,7 @@ func (s *Server) applySite(ctx context.Context, by string, x *store.Site, firstP
 		return err
 	}
 	spec := x.Spec(c.Status != store.StatusActive, p.Limits.UploadMB)
+	spec.NoHTTP2 = s.hostingSettings(ctx).NoHTTP2
 	args := map[string]any{"site": spec}
 	if firstPage {
 		args["index"] = welcomePage(x.Domain)
@@ -519,6 +524,7 @@ func (s *Server) Run(ctx context.Context) {
 	}()
 	time.AfterFunc(time.Minute, func() { s.collectUsage(ctx) })
 	time.AfterFunc(2*time.Minute, func() { _, _ = s.refreshMailCheck(ctx) })
+	time.AfterFunc(updateStartDelay, func() { s.autoCheckRelease(ctx) })
 	for {
 		select {
 		case <-ctx.Done():
@@ -529,6 +535,7 @@ func (s *Server) Run(ctx context.Context) {
 			go s.syncAllMail(ctx)
 			go s.mailFailureNotices(ctx)
 			go s.checkEmailZitLinks(ctx) // a broken link shows within ten minutes
+			go s.autoCheckRelease(ctx)   // due every six hours since the last check
 		case <-hourly.C:
 			go s.remoteBackupRound(ctx, false)
 			go func() { _, _ = s.refreshMailCheck(ctx) }()

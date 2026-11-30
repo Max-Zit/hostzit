@@ -75,7 +75,11 @@ func NginxSite(s Site) (string, error) {
 	}
 	if s.TLS {
 		cert := fmt.Sprintf("%s/%d", CertDir, s.ID)
-		w("server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    listen 443 quic;\n    listen [::]:443 quic;\n    http2 on;\n    server_name %s;\n", names)
+		w("server {\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    listen 443 quic;\n    listen [::]:443 quic;\n")
+		if !s.NoHTTP2 {
+			w("    http2 on;\n")
+		}
+		w("    server_name %s;\n", names)
 		w("    ssl_certificate %s/fullchain.pem;\n    ssl_certificate_key %s/privkey.pem;\n", cert, cert)
 		w("    add_header Alt-Svc 'h3=\":443\"; ma=86400' always;\n")
 		if s.HSTS {
