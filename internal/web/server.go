@@ -83,6 +83,10 @@ type Server struct {
 	jobs      sync.WaitGroup
 	applyMu   sync.Map // customer id → *sync.Mutex (one change at a time per account)
 	csp       cspCache
+	// releaseCheck replaces the helper's signed release check (tests).
+	releaseCheck func(ctx context.Context, u UpdateSettings, current string) (map[string]any, error)
+	// checkingRelease: an automatic release check is running
+	checkingRelease atomic.Bool
 }
 
 // New creates the server.

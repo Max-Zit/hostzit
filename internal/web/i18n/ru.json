@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "Тогда администраторы увидят уведомление вверху каждой страницы панели администратора. Проверка только загружает подписанные сведения о выпуске; панель ничего не отправляет о себе.",
+  "Check for a new version every 6 hours": "Проверять новую версию каждые 6 часов",
+  "HTTP/2 on all websites": "HTTP/2 на всех сайтах",
+  "Hide for 5 days": "Скрыть на 5 дней",
+  "HostZit %s is available (installed: %s).": "Доступен HostZit %s (установлен: %s).",
+  "Last check: %s": "Последняя проверка: %s",
+  "Release notes": "Примечания к выпуску",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "Отключайте только пока уязвимость в HTTP/2 ждёт исправления: все сайты тогда отвечают по HTTP/1.1 и HTTP/3, а конфигурация каждого сайта сразу записывается заново.",
   "%d MB free of %d MB": "Свободно %d МБ из %d МБ",
   "%d WordPress sites found.": "Найдено сайтов WordPress: %d.",
   "%d blocks today": "%d блокировок сегодня",

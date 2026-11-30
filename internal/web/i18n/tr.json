@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "Yöneticiler bu durumda yönetim panelinin her sayfasının üstünde bir bildirim görür. Denetim yalnızca imzalı sürüm bilgisini indirir; panel kendisi hakkında hiçbir şey göndermez.",
+  "Check for a new version every 6 hours": "Her 6 saatte bir yeni sürüm denetle",
+  "HTTP/2 on all websites": "Tüm sitelerde HTTP/2",
+  "Hide for 5 days": "5 gün gizle",
+  "HostZit %s is available (installed: %s).": "HostZit %s kullanılabilir (kurulu: %s).",
+  "Last check: %s": "Son denetim: %s",
+  "Release notes": "Sürüm notları",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "Yalnızca HTTP/2'deki bir güvenlik açığı düzeltmeyi beklerken kapatın: tüm siteler o zaman HTTP/1.1 ve HTTP/3 üzerinden yanıt verir ve her sitenin yapılandırması hemen yeniden yazılır.",
   "%d MB free of %d MB": "%d MB boş (toplam %d MB)",
   "%d WordPress sites found.": "%d WordPress sitesi bulundu.",
   "%d blocks today": "bugün %d engelleme",

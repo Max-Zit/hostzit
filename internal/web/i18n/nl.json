@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "Beheerders zien dan bovenaan elke pagina van het beheerpaneel een melding. De controle downloadt alleen de ondertekende release-informatie; het paneel stuurt niets over zichzelf.",
+  "Check for a new version every 6 hours": "Elke 6 uur op een nieuwe versie controleren",
+  "HTTP/2 on all websites": "HTTP/2 op alle websites",
+  "Hide for 5 days": "5 dagen verbergen",
+  "HostZit %s is available (installed: %s).": "HostZit %s is beschikbaar (geïnstalleerd: %s).",
+  "Last check: %s": "Laatste controle: %s",
+  "Release notes": "Release-opmerkingen",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "Zet het alleen uit zolang een beveiligingslek in HTTP/2 op een oplossing wacht: alle websites antwoorden dan via HTTP/1.1 en HTTP/3, en de configuratie van elke site wordt meteen opnieuw geschreven.",
   "%d MB free of %d MB": "%d MB vrij van %d MB",
   "%d WordPress sites found.": "%d WordPress-websites gevonden.",
   "%d blocks today": "%d blokkades vandaag",

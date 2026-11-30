@@ -11,6 +11,7 @@
   <p class="muted small">{{.T "Releases are signed by MaxZit. The server installs only packages whose signature and checksum match; the panel database is saved before every update."}}</p>
   <form method="get" action="/settings/updates"><input type="hidden" name="check" value="1"><button class="secondary">{{template "icon" "refresh"}}{{.T "Check for a new version"}}</button></form>
   {{if .Data.Err}}<p class="err-text mt">{{.Data.Err}}</p>{{end}}
+  {{with .Data.Last}}<p class="muted small mt">{{$.T "Last check: %s" ($.Time .Time)}}{{if .Err}} — {{$.T "failed"}}: {{.Err}}{{end}}</p>{{end}}
   {{with .Data.Latest}}
     <div class="mt">
     {{if index . "newer"}}
@@ -28,6 +29,8 @@
       <option value="official" {{if eq .Data.U.Channel "official"}}selected{{end}}>{{.T "Official releases"}}</option>
       <option value="testing" {{if eq .Data.U.Channel "testing"}}selected{{end}}>{{.T "Testing (release candidates)"}}</option>
     </select></label>
+    <label class="check"><input type="checkbox" name="auto_check" {{if not .Data.U.NoAutoCheck}}checked{{end}}><span>{{.T "Check for a new version every 6 hours"}}</span></label>
+    <p class="muted small">{{.T "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself."}}</p>
     <label><span>{{.T "Update source"}} <small>{{.T "optional"}}</small></span><input name="source" value="{{.Data.U.Source}}" class="mono" spellcheck="false" placeholder="https://github.com/Max-Zit/hostzit/releases"><small>{{.T "Empty: the official releases on GitHub. A mirror must hold the same signed files."}}</small></label>
     <div><button class="primary">{{.T "Save"}}</button></div>
   </form>

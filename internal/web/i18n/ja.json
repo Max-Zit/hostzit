@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "管理者には管理パネルのすべてのページ上部にお知らせが表示されます。確認では署名済みのリリース情報をダウンロードするだけで、パネルが自身について何かを送信することはありません。",
+  "Check for a new version every 6 hours": "6 時間ごとに新しいバージョンを確認する",
+  "HTTP/2 on all websites": "すべてのサイトで HTTP/2",
+  "Hide for 5 days": "5 日間非表示",
+  "HostZit %s is available (installed: %s).": "HostZit %s が利用可能です（インストール済み: %s）。",
+  "Last check: %s": "最終確認: %s",
+  "Release notes": "リリースノート",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "HTTP/2 のセキュリティ上の欠陥が修正を待っている間だけオフにしてください。すべてのサイトは HTTP/1.1 と HTTP/3 で応答し、各サイトの設定はすぐに書き直されます。",
   "%d MB free of %d MB": "空き %d MB（全 %d MB）",
   "%d WordPress sites found.": "WordPress サイトが %d 件見つかりました。",
   "%d blocks today": "本日 %d 回のブロック",

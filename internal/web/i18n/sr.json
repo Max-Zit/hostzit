@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "Administratori tada vide obaveštenje na vrhu svake stranice admin panela. Provera samo preuzima potpisane podatke o izdanju; panel ne šalje ništa o sebi.",
+  "Check for a new version every 6 hours": "Proveravaj novu verziju na svakih 6 sati",
+  "HTTP/2 on all websites": "HTTP/2 na svim sajtovima",
+  "Hide for 5 days": "Sakrij na 5 dana",
+  "HostZit %s is available (installed: %s).": "Dostupan je HostZit %s (instaliran: %s).",
+  "Last check: %s": "Poslednja provera: %s",
+  "Release notes": "Beleške izdanja",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "Isključite ga samo dok bezbednosni propust u HTTP/2 čeka ispravku: svi sajtovi tada odgovaraju preko HTTP/1.1 i HTTP/3, a konfiguracija svakog sajta se odmah ponovo upisuje.",
   "%d MB free of %d MB": "%d MB slobodno od %d MB",
   "%d WordPress sites found.": "Pronađeno WordPress sajtova: %d.",
   "%d blocks today": "%d blokada danas",

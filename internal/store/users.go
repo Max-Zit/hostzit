@@ -340,3 +340,19 @@ func (s *Store) SetPasswordHash(ctx context.Context, userID int64, hash string) 
 	_, err := s.db.Exec(ctx, `UPDATE users SET password_hash=$2, must_change_password=false WHERE id=$1`, userID, hash)
 	return err
 }
+
+// UpdateNoticeHidden returns the version a user hid the update notice for
+// and until when ("" and nil: not hidden).
+func (s *Store) UpdateNoticeHidden(ctx context.Context, userID int64) (string, *time.Time, error) {
+	var v string
+	var until *time.Time
+	err := s.db.QueryRow(ctx, `SELECT update_hidden_version, update_hidden_until FROM users WHERE id=$1`, userID).Scan(&v, &until)
+	return v, until, err
+}
+
+// HideUpdateNotice hides the update notice of a version for a user until
+// the given time.
+func (s *Store) HideUpdateNotice(ctx context.Context, userID int64, version string, until time.Time) error {
+	_, err := s.db.Exec(ctx, `UPDATE users SET update_hidden_version=$2, update_hidden_until=$3 WHERE id=$1`, userID, version, until)
+	return err
+}

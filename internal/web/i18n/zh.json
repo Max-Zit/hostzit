@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "管理员随后会在管理面板每个页面的顶部看到通知。检查只下载已签名的版本信息；面板不会发送任何关于自身的信息。",
+  "Check for a new version every 6 hours": "每 6 小时检查一次新版本",
+  "HTTP/2 on all websites": "所有网站启用 HTTP/2",
+  "Hide for 5 days": "隐藏 5 天",
+  "HostZit %s is available (installed: %s).": "HostZit %s 可用（已安装：%s）。",
+  "Last check: %s": "上次检查：%s",
+  "Release notes": "版本说明",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "仅在 HTTP/2 的安全漏洞等待修复期间关闭：所有网站将通过 HTTP/1.1 和 HTTP/3 响应，并立即重写每个网站的配置。",
   "%d MB free of %d MB": "%d MB 可用，共 %d MB",
   "%d WordPress sites found.": "找到 %d 个 WordPress 网站。",
   "%d blocks today": "今天封锁 %d 次",

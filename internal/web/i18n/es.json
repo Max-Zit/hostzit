@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "Los administradores verán entonces un aviso en la parte superior de cada página del panel de administración. La comprobación solo descarga la información firmada de la versión; el panel no envía nada sobre sí mismo.",
+  "Check for a new version every 6 hours": "Buscar una nueva versión cada 6 horas",
+  "HTTP/2 on all websites": "HTTP/2 en todos los sitios web",
+  "Hide for 5 days": "Ocultar durante 5 días",
+  "HostZit %s is available (installed: %s).": "HostZit %s está disponible (instalada: %s).",
+  "Last check: %s": "Última comprobación: %s",
+  "Release notes": "Notas de la versión",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "Desactívelo solo mientras un fallo de seguridad de HTTP/2 espera su corrección: todos los sitios responden entonces por HTTP/1.1 y HTTP/3, y la configuración de cada sitio se vuelve a escribir al instante.",
   "%d MB free of %d MB": "%d MB libres de %d MB",
   "%d WordPress sites found.": "%d sitios WordPress encontrados.",
   "%d blocks today": "%d bloqueos hoy",

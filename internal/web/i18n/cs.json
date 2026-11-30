@@ -1,4 +1,12 @@
 {
+  "Administrators then see a notice at the top of every page of the admin panel. The check only downloads the signed release information; the panel sends nothing about itself.": "Správci pak uvidí upozornění v horní části každé stránky administrace. Kontrola pouze stahuje podepsané informace o vydání; panel o sobě nic neposílá.",
+  "Check for a new version every 6 hours": "Hledat novou verzi každých 6 hodin",
+  "HTTP/2 on all websites": "HTTP/2 na všech webech",
+  "Hide for 5 days": "Skrýt na 5 dní",
+  "HostZit %s is available (installed: %s).": "Je k dispozici HostZit %s (nainstalováno: %s).",
+  "Last check: %s": "Poslední kontrola: %s",
+  "Release notes": "Poznámky k vydání",
+  "Switch it off only while a security hole in HTTP/2 waits for its fix: every website then answers over HTTP/1.1 and HTTP/3, and the configuration of every site is written again at once.": "Vypínejte jen po dobu, kdy bezpečnostní chyba v HTTP/2 čeká na opravu: všechny weby pak odpovídají přes HTTP/1.1 a HTTP/3 a konfigurace každého webu se ihned zapíše znovu.",
   "%d MB free of %d MB": "%d MB volných z %d MB",
   "%d WordPress sites found.": "Nalezené weby WordPress: %d.",
   "%d blocks today": "%d blokování dnes",

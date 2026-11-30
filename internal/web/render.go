@@ -105,6 +105,8 @@ type Page struct {
 	Approvals int
 	// MailURL is the linked EmailZit panel (product switch).
 	MailURL string
+	// Update is the "new version" notice (administrators, admin panel).
+	Update *updateNotice
 	// Crumb is an optional link above the title.
 	Crumb, CrumbURL string
 	Data            any
@@ -323,6 +325,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 			p.Customer = c
 		}
 	}
+	p.Update = s.updateNoticeFor(r, p)
 	if f := s.takeFlash(w, r); f != "" && p.Flash == "" {
 		// An error message (redirectErr) starts with "!".
 		p.Flash, p.FlashErr = strings.TrimPrefix(f, "!"), strings.HasPrefix(f, "!")
