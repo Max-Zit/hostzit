@@ -16,10 +16,10 @@ Its programs contain the following components under their own licenses, all comp
 | github.com/kr/fs | v0.1.0 | BSD-3-Clause |
 | github.com/lib/pq | v1.10.9 | MIT |
 | github.com/oschwald/maxminddb-golang/v2 | v2.9.1 | ISC |
-| github.com/pkg/sftp | v1.13.12 | BSD-2-Clause |
+| github.com/pkg/sftp | v1.13.13 | BSD-2-Clause |
 | github.com/xi2/xz | v0.0.0-20171230120015-48954b6210f8 | Public domain |
 | golang.org/x/crypto | v0.59.0 | BSD-3-Clause |
-| golang.org/x/net | v0.62.0 | BSD-3-Clause |
+| golang.org/x/net | v0.63.0 | BSD-3-Clause |
 | golang.org/x/oauth2 | v0.38.0 | BSD-3-Clause |
 | golang.org/x/sync | v0.25.0 | BSD-3-Clause |
 | golang.org/x/sys | v0.50.0 | BSD-3-Clause |
@@ -675,7 +675,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-## github.com/pkg/sftp v1.13.12 (BSD-2-Clause)
+## github.com/pkg/sftp v1.13.13 (BSD-2-Clause)
 
 ```
 Copyright (c) 2013, Dave Cheney
@@ -744,7 +744,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## golang.org/x/net v0.62.0 (BSD-3-Clause)
+## golang.org/x/net v0.63.0 (BSD-3-Clause)
 
 ```
 Copyright 2009 The Go Authors.
