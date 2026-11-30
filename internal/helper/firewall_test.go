@@ -22,10 +22,10 @@ func TestFirewallConfOpenByDefault(t *testing.T) {
 }
 
 func TestFirewallConfInbound(t *testing.T) {
-	c := FirewallConf(nil, &Inbound{TCP: []int{22, 53, 80, 443, 8442, 8443}, UDP: []int{53}})
+	c := FirewallConf(nil, &Inbound{TCP: []int{22, 53, 80, 443, 8442, 8443}, UDP: []int{53, 443}})
 	in := c[strings.Index(c, "chain input"):strings.Index(c, "chain output")]
 	for _, want := range []string{"policy drop;", "iif lo accept", "ct state established,related accept", "meta l4proto { icmp, ipv6-icmp } accept",
-		"tcp dport { 22, 53, 80, 443, 8442, 8443 } accept", "udp dport { 53 } accept", "udp dport { 68, 546 } accept"} {
+		"tcp dport { 22, 53, 80, 443, 8442, 8443 } accept", "udp dport { 53, 443 } accept", "udp dport { 68, 546 } accept"} {
 		if !strings.Contains(in, want) {
 			t.Errorf("missing %q in\n%s", want, in)
 		}
@@ -47,7 +47,7 @@ func TestFirewallOpPorts(t *testing.T) {
 	if got := joinPorts(res.TCP); got != "22, 53, 80, 443, 3000, 8442, 8443" {
 		t.Errorf("tcp %s", got)
 	}
-	if got := joinPorts(res.UDP); got != "53, 51820" {
+	if got := joinPorts(res.UDP); got != "53, 443, 51820" {
 		t.Errorf("udp %s", got)
 	}
 	if !fr.has("nft -f /etc/hostzit/firewall.nft") {

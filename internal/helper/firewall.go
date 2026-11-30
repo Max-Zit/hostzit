@@ -13,12 +13,13 @@ import (
 )
 
 // Ports that are always open when the inbound firewall is on: SSH/SFTP,
-// DNS, the websites. The panel ports come from the panel, the SSH ports
+// DNS, the websites (UDP 443 for HTTP/3: every site with a certificate
+// listens on QUIC and offers it with Alt-Svc). The panel ports come from the panel, the SSH ports
 // the SSH server really uses are added by the helper, so a changed SSH
 // port can never lock the administrator out.
 var (
 	inboundTCP = []int{22, 53, 80, 443}
-	inboundUDP = []int{53}
+	inboundUDP = []int{53, 443}
 	// EmailZit on the same server: SMTP, submission, IMAP and POP3 over
 	// TLS, its panel
 	emailzitTCP = []int{25, 465, 587, 993, 995, 8444}

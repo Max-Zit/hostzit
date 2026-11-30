@@ -29,7 +29,7 @@ func TestInboundFirewall(t *testing.T) {
 	}
 	// extra ports, kept in the order of numbers
 	a.ok("/settings/security/inbound", url.Values{"on": {"on"}, "tcp": {"8080, 3000 8080"}, "udp": {"51820"}})
-	if c := conf(); !strings.Contains(c, "tcp dport { 22, 53, 80, 443, 3000, 8080, 8442, 8443 } accept") || !strings.Contains(c, "udp dport { 53, 51820 } accept") {
+	if c := conf(); !strings.Contains(c, "tcp dport { 22, 53, 80, 443, 3000, 8080, 8442, 8443 } accept") || !strings.Contains(c, "udp dport { 53, 443, 51820 } accept") {
 		t.Fatalf("extra ports:\n%s", c)
 	}
 	if in := e.srv.inboundSettings(t.Context()); len(in.TCP) != 2 || in.TCP[0] != 3000 {
