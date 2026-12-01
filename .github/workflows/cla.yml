@@ -3,7 +3,9 @@
 # What it does: on every pull request (and on every new PR comment) it checks that each commit author of the
 # PR has signed the Max-Zit CLA, either by being listed in .github/CLA-SIGNATURES.md on main of Max-Zit/backupzit
 # (the one list for all repositories) or by having commented the exact signing sentence on this PR. It sets the
-# commit status "CLA" (make it a required check on main) and leaves one instruction comment when someone is missing.
+# commit status "CLA" and leaves one instruction comment when someone is missing. Do NOT make "CLA" a required status
+# check on main (decided 2026-12-01): releases are pushed straight to main without a PR and would be blocked, and
+# outside PRs are never merged as sent anyway. The rule "no outside code without CLA" is enforced by the routines.
 #
 # Safety: pull_request_target runs with the base repository's token, so this job NEVER checks out or runs code from
 # the pull request. It only reads PR metadata, comments and the public signature list through the GitHub API.
