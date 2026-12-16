@@ -87,6 +87,14 @@ func run() error {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return err
 	}
+	// A restore (usually run as root) leaves the log alone: a log file
+	// created or rotated now would belong to root and stop the service.
+	if *restore != "" && !*devDB {
+		if *dbURL == "" {
+			return errors.New("database URL required (--db or HOSTZIT_DB, see /etc/hostzit/server.env)")
+		}
+		return restoreBackup(ctx, *restore, *passFile, *dataDir, *dbURL)
+	}
 	var logOut io.Writer = os.Stdout
 	if lw, err := logfile.Open(filepath.Join(*dataDir, "logs", "server.log"), 0o600); err == nil {
 		defer lw.Close()

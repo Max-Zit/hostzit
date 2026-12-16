@@ -40,7 +40,7 @@
 <p id="update-banner">Panel traži novo izdanje <b>na svakih 6 sati</b>, računajući od poslednje provere (automatske ili dugmetom na Podešavanja → Ažuriranja, i one pre restarta). Preuzima samo potpisane podatke o izdanju izabranog kanala; panel ne šalje ništa o sebi. Kada izađe novija verzija, administratori vide obaveštenje na vrhu svake stranice admin panela: <i>Dostupan je HostZit X (instaliran: Y)</i>, sa dugmadima <b>Instaliraj</b> (otvara Podešavanja → Ažuriranja, gde ažuriranje potvrđujete kao i do sada; samo obaveštenje ništa ne instalira), <b>Beleške izdanja</b> i <b>×</b>. × ga za vas sakriva na 5 dana u svakom browseru; još novija verzija ga odmah ponovo prikazuje. Operateri, posmatrači i korisnici ga nikad ne vide. Automatska provera se isključuje na Podešavanja → Ažuriranja; dugme za proveru tamo i dalje radi.</p>
 
 <h2 id="restore">Obnova panela</h2>
-<p>Na novom serveru: instalirajte HostZit, zaustavite <code>hostzit-server</code>, pokrenite <code>hostzit-server --restore FAJL.hzb</code> (traži se lozinka kopije), pokrenite servis i za svakog korisnika kliknite <b>Podesi ponovo</b>. Fajlovi i baze korisnika dolaze iz njihovih rezervnih kopija.</p>
+<p>Na novom serveru: instalirajte HostZit, zaustavite <code>hostzit-server</code>, kao root pokrenite <code>sh -c 'set -a; . /etc/hostzit/server.env; hostzit-server --restore FAJL.hzb'</code> (traži se lozinka kopije; ceo fajl se proverava pre nego što se baza zameni, a vraćeni ključ i sertifikati dobijaju vlasnika direktorijuma sa podacima), pokrenite servis i za svakog korisnika kliknite <b>Podesi ponovo</b>. Fajlovi i baze korisnika dolaze iz njihovih rezervnih kopija.</p>
 
 <h2 id="cli">Komandna linija</h2>
 <pre>hostzit-server --unblock-ip ADRESA|all       ukida blokadu prijave

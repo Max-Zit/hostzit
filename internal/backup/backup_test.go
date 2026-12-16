@@ -1,14 +1,18 @@
 package backup
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeDB string
@@ -71,6 +75,9 @@ func TestCreateRestore(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dst, "logs")); err == nil {
 			t.Fatal("logs restored")
 		}
+		if ents, _ := os.ReadDir(dst); len(ents) != 2 {
+			t.Fatalf("staging folder left behind: %v", ents)
+		}
 	}
 }
 
@@ -80,5 +87,34 @@ func TestSafeRel(t *testing.T) {
 		if safeRel(p) != ok {
 			t.Errorf("safeRel(%q) = %v", p, !ok)
 		}
+	}
+}
+
+// A bad entry after the database stops the restore before the database
+// or any file is touched (the whole backup is staged first).
+func TestRestoreChecksAllFirst(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	now := time.Now()
+	raw, _ := json.Marshal(Manifest{Format: 1, Product: "HostZit", Created: now})
+	for _, e := range []struct{ name, data string }{{manifestName, string(raw)}, {databaseName, "rows"}, {"files/secret.key", "KEY"}, {"files/logs/x", "bad"}} {
+		if err := addBytes(tw, e.name, []byte(e.data), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	dst := t.TempDir()
+	called := false
+	_, err := Restore(context.Background(), bytes.NewReader(buf.Bytes()), "", dst, func(context.Context, io.Reader) error {
+		called = true
+		return nil
+	})
+	if err == nil || called {
+		t.Fatalf("err %v, database restored %v", err, called)
+	}
+	if ents, _ := os.ReadDir(dst); len(ents) != 0 {
+		t.Fatalf("left behind: %v", ents)
 	}
 }

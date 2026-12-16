@@ -40,7 +40,7 @@
 <p id="update-banner">The panel looks for a new release <b>every 6 hours</b>, counted from the last check (automatic or the button on Settings → Updates, also one before a restart). It only downloads the signed release information of the chosen channel; the panel sends nothing about itself. When a newer version is out, administrators see a notice at the top of every page of the admin panel: <i>HostZit X is available (installed: Y)</i>, with <b>Install</b> (opens Settings → Updates, where you confirm the update as before; the notice itself installs nothing), <b>Release notes</b> and <b>×</b>. The × hides it for you for 5 days in every browser; a still newer version shows it again at once. Operators, viewers and customers never see it. The automatic check can be switched off on Settings → Updates; the button there still works.</p>
 
 <h2 id="restore">Restore the panel</h2>
-<p>On a new server: install HostZit, stop <code>hostzit-server</code>, run <code>hostzit-server --restore FILE.hzb</code> (the passphrase is asked), start the service, then use <b>Set up again</b> for each customer. The customers' files and databases come from their own backups.</p>
+<p>On a new server: install HostZit, stop <code>hostzit-server</code>, run as root <code>sh -c 'set -a; . /etc/hostzit/server.env; hostzit-server --restore FILE.hzb'</code> (the passphrase is asked; the whole file is checked before the database is replaced, and the restored key and certificates get the owner of the data directory), start the service, then use <b>Set up again</b> for each customer. The customers' files and databases come from their own backups.</p>
 
 <h2 id="cli">Command line</h2>
 <pre>hostzit-server --unblock-ip ADDRESS|all     lift a sign-in block

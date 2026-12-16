@@ -246,9 +246,15 @@ func Inspect(r io.Reader, passphrase string) (*Manifest, error) {
 // RestoreDB restores a database dump (store.RestoreDump).
 type RestoreDB func(ctx context.Context, r io.Reader) error
 
-// Restore puts a backup back: the database first (one transaction), then
-// the files into dataDir. The server must not run meanwhile.
+// Restore puts a backup back. The whole backup is read into a staging
+// folder in dataDir first, so a cut file or an unexpected entry stops the
+// restore before the database is touched; then the database is restored
+// (one transaction) and the files are moved into dataDir. The restored
+// files get the owner of dataDir: the command is usually run as root, and
+// the service (user hostzit) must read its key and certificates. The
+// server must not run meanwhile.
 func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, restoreDB RestoreDB) (*Manifest, error) {
+	dataDir = filepath.Clean(dataDir)
 	tr, err := open(r, passphrase)
 	if err != nil {
 		return nil, err
@@ -261,13 +267,20 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 	if err != nil || h.Name != databaseName {
 		return nil, errors.New("the backup has no database")
 	}
-	if err := restoreDB(ctx, tr); err != nil {
-		return nil, fmt.Errorf("database: %w", err)
+	stage, err := os.MkdirTemp(dataDir, ".restore-")
+	if err != nil {
+		return nil, err
 	}
+	defer os.RemoveAll(stage)
+	dbFile := filepath.Join(stage, databaseName)
+	if err := writeFile(dbFile, tr); err != nil {
+		return nil, err
+	}
+	var files []string
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return m, nil
+			break
 		}
 		if err != nil {
 			return nil, err
@@ -283,10 +296,40 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 		if inside, err := filepath.Rel(dataDir, dst); err != nil || strings.HasPrefix(inside, "..") {
 			return nil, fmt.Errorf("the backup holds an unexpected entry %q", h.Name)
 		}
-		if err := writeFile(dst, tr); err != nil {
+		if err := writeFile(filepath.Join(stage, "files", filepath.FromSlash(rel)), tr); err != nil {
 			return nil, err
 		}
+		files = append(files, rel)
 	}
+	db, err := os.Open(dbFile) // #nosec G304 -- our own staging file
+	if err != nil {
+		return nil, err
+	}
+	err = restoreDB(ctx, db)
+	_ = db.Close()
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	owner, err := os.Stat(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range files {
+		dst := filepath.Join(dataDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(filepath.Join(stage, "files", filepath.FromSlash(rel)), dst); err != nil {
+			return nil, err
+		}
+		// the file and the folders between dataDir and it (tls/)
+		for p := dst; p != dataDir && strings.HasPrefix(p, dataDir); p = filepath.Dir(p) {
+			if err := chownLike(p, owner); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return m, nil
 }
 
 // safeRel accepts a clean relative slash path inside one of DataFiles.
