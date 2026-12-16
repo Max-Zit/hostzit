@@ -210,8 +210,16 @@ func (s *Server) applyCustomer(ctx context.Context, by string, c *store.Customer
 	return err
 }
 
-// applySite writes a site's web server configuration.
+// applySite writes a site's web server configuration under the account's
+// lock: a background rewrite (country rules, HTTP/2 switch) that read the
+// site before this save must not write its older copy after it.
 func (s *Server) applySite(ctx context.Context, by string, x *store.Site, firstPage bool) error {
+	defer s.lockCustomer(x.CustomerID)()
+	return s.applySiteLocked(ctx, by, x, firstPage)
+}
+
+// applySiteLocked is applySite for a caller that holds lockCustomer.
+func (s *Server) applySiteLocked(ctx context.Context, by string, x *store.Site, firstPage bool) error {
 	c, err := s.store.CustomerByID(ctx, x.CustomerID)
 	if err != nil {
 		return err
@@ -418,10 +426,19 @@ func (s *Server) deleteAccount(ctx context.Context, by string, c *store.Customer
 	if err != nil {
 		return err
 	}
-	for _, x := range sites {
-		if err := s.call(ctx, by, "site.delete", map[string]any{"account": c.Username, "id": x.ID}, nil); err != nil {
-			return err
+	// under the account's lock, so a background rewrite does not bring a
+	// site's configuration back (not the whole function: syncWebUIDs below
+	// may apply the customer, which takes the lock itself)
+	if err := func() error {
+		defer s.lockCustomer(c.ID)()
+		for _, x := range sites {
+			if err := s.call(ctx, by, "site.delete", map[string]any{"account": c.Username, "id": x.ID}, nil); err != nil {
+				return err
+			}
 		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	zones, err := s.store.Zones(ctx, c.ID)
 	if err != nil {
@@ -641,4 +658,21 @@ func shortDur(d time.Duration) string {
 		s = strings.TrimSuffix(s, "0m")
 	}
 	return s
+}
+
+// errSiteRowKept: the helper removed the website, the database row stayed.
+var errSiteRowKept = errors.New("the website was removed from the server but not from the panel's database")
+
+// deleteSite removes a website from the server and the database under the
+// account's lock, so a background rewrite that read it just before cannot
+// write its configuration back.
+func (s *Server) deleteSite(ctx context.Context, by string, x *store.Site, args map[string]any) error {
+	defer s.lockCustomer(x.CustomerID)()
+	if err := s.call(ctx, by, "site.delete", args, nil); err != nil {
+		return err
+	}
+	if err := s.store.DeleteSite(ctx, x.ID); err != nil {
+		return fmt.Errorf("%w: %w", errSiteRowKept, err)
+	}
+	return nil
 }

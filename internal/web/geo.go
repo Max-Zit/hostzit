@@ -193,7 +193,7 @@ func (s *Server) reapplySite(ctx context.Context, by string, old *store.Site, wa
 	if x.CustomerID != old.CustomerID || !want(x) {
 		return nil
 	}
-	return s.applySite(ctx, by, x, false)
+	return s.applySiteLocked(ctx, by, x, false)
 }
 
 func (s *Server) handleGeoSave(w http.ResponseWriter, r *http.Request) {

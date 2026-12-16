@@ -544,12 +544,12 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("files") != "" {
 		args["remove_files"] = hosting.SiteDir(x.Domain)
 	}
-	if err := s.call(r.Context(), actor(r), "site.delete", args, nil); err != nil {
-		s.redirectErr(w, r, "/sites/"+strconv.FormatInt(x.ID, 10), storeErr(err))
-		return
-	}
-	if err := s.store.DeleteSite(r.Context(), x.ID); err != nil {
-		s.serverError(w, r, err)
+	if err := s.deleteSite(r.Context(), actor(r), x, args); err != nil {
+		if errors.Is(err, errSiteRowKept) {
+			s.serverError(w, r, err)
+		} else {
+			s.redirectErr(w, r, "/sites/"+strconv.FormatInt(x.ID, 10), storeErr(err))
+		}
 		return
 	}
 	s.audit(r, "site.delete", "site:"+x.Domain, "files removed: %v", r.FormValue("files") != "")

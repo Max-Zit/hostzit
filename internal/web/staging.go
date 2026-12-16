@@ -250,11 +250,10 @@ func (s *Server) handleStagingDelete(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if err := s.call(r.Context(), actor(r), "site.delete", map[string]any{"account": c.Username, "id": x.ID, "remove_files": hosting.SiteDir(x.Domain)}, nil); err != nil {
+	if err := s.deleteSite(r.Context(), actor(r), x, map[string]any{"account": c.Username, "id": x.ID, "remove_files": hosting.SiteDir(x.Domain)}); err != nil && !errors.Is(err, errSiteRowKept) {
 		s.redirectErr(w, r, "/wordpress/"+strconv.FormatInt(in.ID, 10), storeErr(err))
 		return
 	}
-	_ = s.store.DeleteSite(r.Context(), x.ID)
 	s.dropStagingRecord(r.Context(), actor(r), c, x.Domain)
 	if in.DBName != "" {
 		_ = s.call(r.Context(), actor(r), "db.drop", map[string]string{"account": c.Username, "name": in.DBName}, nil)
