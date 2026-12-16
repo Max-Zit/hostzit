@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "das Token darf von dieser Adresse nicht verwendet werden",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "der Benutzername muss 2–64 Zeichen haben: Buchstaben, Ziffern, Punkt, Bindestrich, Unterstrich oder @",
   "the website showed an error after the update, so the snapshot from before was restored": "die Website zeigte nach dem Update einen Fehler, daher wurde der Snapshot von vorher wiederhergestellt",
+  "the website was removed from the server but not from the panel's database": "die Website wurde vom Server entfernt, aber nicht aus der Datenbank des Panels",
   "the zone already has this record": "die Zone hat diesen Eintrag bereits",
   "this action is already waiting for approval": "diese Aktion wartet bereits auf Genehmigung",
   "this application": "diese Anwendung",

@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "le jeton ne peut pas être utilisé depuis cette adresse",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "le nom d'utilisateur doit comporter 2 à 64 caractères : lettres, chiffres, point, tiret, trait de soulignement ou @",
   "the website showed an error after the update, so the snapshot from before was restored": "le site a affiché une erreur après la mise à jour, l’instantané d’avant a donc été restauré",
+  "the website was removed from the server but not from the panel's database": "le site a été supprimé du serveur, mais pas de la base de données du panneau",
   "the zone already has this record": "la zone contient déjà cet enregistrement",
   "this action is already waiting for approval": "cette action attend déjà une approbation",
   "this application": "cette application",

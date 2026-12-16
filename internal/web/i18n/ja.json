@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "このトークンはこのアドレスからは使えません",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "ユーザー名は 2～64 文字（英字、数字、ドット、ハイフン、アンダースコア、@）である必要があります",
   "the website showed an error after the update, so the snapshot from before was restored": "更新後に Web サイトがエラーを表示したため、更新前のスナップショットを復元しました",
+  "the website was removed from the server but not from the panel's database": "ウェブサイトはサーバーから削除されましたが、パネルのデータベースからは削除されていません",
   "the zone already has this record": "このゾーンにはすでにこのレコードがあります",
   "this action is already waiting for approval": "この操作はすでに承認待ちです",
   "this application": "このアプリケーション",

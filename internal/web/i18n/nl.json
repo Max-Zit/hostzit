@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "het token mag niet vanaf dit adres worden gebruikt",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "de gebruikersnaam moet 2–64 tekens zijn: letters, cijfers, punt, streepje, underscore of @",
   "the website showed an error after the update, so the snapshot from before was restored": "de website gaf na de update een fout, daarom is de snapshot van daarvoor teruggezet",
+  "the website was removed from the server but not from the panel's database": "de website is van de server verwijderd, maar niet uit de database van het paneel",
   "the zone already has this record": "de zone heeft dit record al",
   "this action is already waiting for approval": "deze actie wacht al op goedkeuring",
   "this application": "deze applicatie",

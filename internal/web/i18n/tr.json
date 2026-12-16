@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "belirteç bu adresten kullanılamaz",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "kullanıcı adı 2–64 karakter olmalıdır: harf, rakam, nokta, tire, alt çizgi veya @",
   "the website showed an error after the update, so the snapshot from before was restored": "site güncellemeden sonra hata gösterdi, bu yüzden güncelleme öncesi anlık görüntü geri yüklendi",
+  "the website was removed from the server but not from the panel's database": "web sitesi sunucudan kaldırıldı ancak panelin veritabanından kaldırılmadı",
   "the zone already has this record": "bölgede bu kayıt zaten var",
   "this action is already waiting for approval": "bu işlem zaten onay bekliyor",
   "this application": "bu uygulama",

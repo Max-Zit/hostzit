@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "不能从此地址使用该令牌",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "用户名必须为 2–64 个字符：字母、数字、点、短横线、下划线或 @",
   "the website showed an error after the update, so the snapshot from before was restored": "更新后网站显示错误，因此已恢复更新前的快照",
+  "the website was removed from the server but not from the panel's database": "网站已从服务器删除，但未从面板数据库中删除",
   "the zone already has this record": "该区域已有此记录",
   "this action is already waiting for approval": "此操作已在等待批准",
   "this application": "此应用程序",

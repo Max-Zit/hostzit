@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "token se ne sme koristiti sa ove adrese",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "korisničko ime mora imati 2–64 znaka: slova, cifre, tačku, crticu, donju crtu ili @",
   "the website showed an error after the update, so the snapshot from before was restored": "sajt je posle ažuriranja prikazao grešku, pa je vraćen snapshot od pre ažuriranja",
+  "the website was removed from the server but not from the panel's database": "sajt je uklonjen sa servera, ali ne i iz baze panela",
   "the zone already has this record": "zona već ima ovaj zapis",
   "this action is already waiting for approval": "ova radnja već čeka odobrenje",
   "this application": "ova aplikacija",

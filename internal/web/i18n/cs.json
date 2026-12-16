@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "token nelze z této adresy použít",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "uživatelské jméno musí mít 2–64 znaků: písmena, číslice, tečka, pomlčka, podtržítko nebo @",
   "the website showed an error after the update, so the snapshot from before was restored": "web po aktualizaci ukázal chybu, proto byl obnoven snímek z doby před ní",
+  "the website was removed from the server but not from the panel's database": "web byl odstraněn ze serveru, ale ne z databáze panelu",
   "the zone already has this record": "zóna už tento záznam má",
   "this action is already waiting for approval": "tato akce už čeká na schválení",
   "this application": "tato aplikace",

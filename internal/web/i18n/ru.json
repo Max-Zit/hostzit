@@ -1476,6 +1476,7 @@
   "the token may not be used from this address": "токен нельзя использовать с этого адреса",
   "the username must be 2–64 characters: letters, digits, dot, dash, underscore or @": "имя пользователя должно содержать 2–64 символа: буквы, цифры, точка, дефис, подчёркивание или @",
   "the website showed an error after the update, so the snapshot from before was restored": "после обновления сайт показал ошибку, поэтому восстановлен снимок, сделанный до обновления",
+  "the website was removed from the server but not from the panel's database": "сайт удалён с сервера, но не из базы данных панели",
   "the zone already has this record": "в зоне уже есть эта запись",
   "this action is already waiting for approval": "это действие уже ожидает одобрения",
   "this application": "это приложение",
