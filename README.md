@@ -11,6 +11,7 @@
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 [![CI](https://github.com/Max-Zit/hostzit/actions/workflows/ci.yml/badge.svg)](https://github.com/Max-Zit/hostzit/actions/workflows/ci.yml)
 [![Security scan](https://github.com/Max-Zit/hostzit/actions/workflows/security.yml/badge.svg)](https://github.com/Max-Zit/hostzit/actions/workflows/security.yml)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18236/badge)](https://www.bestpractices.dev/projects/18236)
 
 **Free, open-source, self-hosted web hosting control panel** — for shared hosting with strong isolation between accounts, or for a single dedicated server.
 
