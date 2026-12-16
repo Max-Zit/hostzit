@@ -21,6 +21,8 @@ type fakeIdP struct {
 	mu    sync.Mutex
 	nonce string
 	email string
+	// extra changes claims of the identity token (nil removes one)
+	extra map[string]any
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -42,6 +44,13 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		f.mu.Lock()
 		claims := map[string]any{"iss": f.srv.URL, "aud": "hostzit", "sub": "u1", "email": f.email, "email_verified": true, "nonce": f.nonce,
 			"iat": time.Now().Unix(), "exp": time.Now().Add(5 * time.Minute).Unix()}
+		for k, v := range f.extra {
+			if v == nil {
+				delete(claims, k)
+			} else {
+				claims[k] = v
+			}
+		}
 		f.mu.Unlock()
 		sig, _ := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k1"))
 		b, _ := json.Marshal(claims)
@@ -85,6 +94,21 @@ func TestCompanySignIn(t *testing.T) {
 	_, loc = signIn("stranger@corp.test")
 	if !strings.HasPrefix(loc, "/login") {
 		t.Fatal("an unknown address signed in")
+	}
+	// only a verified address: not false, not missing (Entra ID: xms_edov)
+	for _, x := range []map[string]any{{"email_verified": false}, {"email_verified": nil}, {"email_verified": nil, "xms_edov": false}} {
+		f.mu.Lock()
+		f.extra = x
+		f.mu.Unlock()
+		if _, loc := signIn("boss@corp.test"); !strings.HasPrefix(loc, "/login") {
+			t.Fatalf("unverified address signed in: %v", x)
+		}
+	}
+	f.mu.Lock()
+	f.extra = map[string]any{"email_verified": nil, "xms_edov": true}
+	f.mu.Unlock()
+	if _, loc := signIn("boss@corp.test"); loc != "/" {
+		t.Fatalf("Entra ID address with xms_edov: %q", loc)
 	}
 	// a forged state is refused
 	c2 := e.client(e.admin.URL)
