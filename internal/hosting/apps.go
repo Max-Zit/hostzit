@@ -73,9 +73,16 @@ func AppSocket(app string) string { return "/.sock/app-" + app + ".sock" }
 // AppSocketHost is the socket's path on the host (nginx).
 func AppSocketHost(account, app string) string { return CageDir(account) + AppSocket(app) }
 
-// systemdQuote quotes a value for an Environment= line.
+// systemdQuote quotes one word of an ExecStart= line, where systemd expands
+// $VAR and %-specifiers.
 func systemdQuote(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(s) + `"`
+}
+
+// envQuote quotes an Environment= assignment. systemd expands %-specifiers
+// there but not $ (a "$$" would reach the application as two dollars).
+func envQuote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(s) + `"`
 }
 
 // AppUnit renders the application's unit. The command runs through
@@ -102,7 +109,7 @@ func AppUnit(a Account, app App) (string, error) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote(k+"="+app.Env[k]))
+		fmt.Fprintf(&extra, "Environment=%s\n", envQuote(k+"="+app.Env[k]))
 	}
 	fmt.Fprintf(&extra, "ExecStartPre=-/bin/rm -f %s\n", sock)
 	fmt.Fprintf(&extra, "ExecStartPost=/bin/sh -c 'i=0; while [ $$i -lt 150 ]; do if [ -S %[1]s ]; then exec chmod 666 %[1]s; fi; i=$$((i+1)); sleep 0.2; done'\n", sock)

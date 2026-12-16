@@ -413,7 +413,10 @@ func TestApps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`ExecStart=/bin/sh -c "exec node server.js --name \"x\""`, `Environment="DB_PASS=p$$a\"s%%s"`, "PORT=/.sock/app-api.sock", "WorkingDirectory=/home/shop/apps/api",
+	if strings.Contains(u, "$$a") {
+		t.Error("$ doubled in Environment= (systemd does not expand $ there)")
+	}
+	for _, want := range []string{`ExecStart=/bin/sh -c "exec node server.js --name \"x\""`, `Environment="DB_PASS=p$a\"s%%s"`, "PORT=/.sock/app-api.sock", "WorkingDirectory=/home/shop/apps/api",
 		"SocketBindDeny=any", "RootDirectory=/var/lib/hostzit/cages/shop", "NODE_ENV=production"} {
 		if !strings.Contains(u, want) {
 			t.Errorf("missing %q in\n%s", want, u)
