@@ -66,7 +66,7 @@ func NginxSite(s Site) (string, error) {
 	// the site itself.
 	w("server {\n    listen 80;\n    listen [::]:80;\n    server_name %s;\n", names)
 	w("    access_log %s/access.log hostzit;\n    error_log %s/error.log warn;\n", logs, logs)
-	w("    location ^~ /.well-known/acme-challenge/ {\n        alias %s/;\n        default_type text/plain;\n        try_files $uri =404;\n    }\n", ACMEChallengeDir)
+	w(acmeLocation, ACMEChallengeDir)
 	if httpOnlyRedirect {
 		w("    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n")
 	} else {
@@ -86,12 +86,18 @@ func NginxSite(s Site) (string, error) {
 			w("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n")
 		}
 		w("    access_log %s/access.log hostzit;\n    error_log %s/error.log warn;\n", logs, logs)
-		w("    location ^~ /.well-known/acme-challenge/ {\n        alias %s/;\n        default_type text/plain;\n        try_files $uri =404;\n    }\n", ACMEChallengeDir)
+		w(acmeLocation, ACMEChallengeDir)
 		siteBody(&b, s, root, sock)
 		w("}\n")
 	}
 	return b.String(), nil
 }
+
+// acmeLocation answers Let's Encrypt's HTTP-01 challenges. "allow all"
+// replaces the site's IP allow/deny rules (server level, inherited by every
+// location without rules of its own): a site open only to a few addresses
+// still gets its certificate.
+const acmeLocation = "    location ^~ /.well-known/acme-challenge/ {\n        allow all;\n        alias %s/;\n        default_type text/plain;\n        try_files $uri =404;\n    }\n"
 
 // siteBody writes the part shared by the HTTP and HTTPS server blocks.
 func siteBody(b *strings.Builder, s Site, root, sock string) {
@@ -193,6 +199,12 @@ func siteBody(b *strings.Builder, s Site, root, sock string) {
 	}
 	for i, p := range s.Protected {
 		w("    location ^~ %s/ {\n        auth_basic \"Protected\";\n        auth_basic_user_file %s;\n        try_files $uri $uri/ /index.php?$args;\n", p.Path, HtpasswdPath(s.ID, i))
+		// ^~ skips the server-level regex locations, so the denies are
+		// repeated here, before the PHP location (first regex match wins).
+		w("        location ~ /\\.(?!well-known/) {\n            deny all;\n        }\n")
+		if s.WordPress {
+			w("        location ~* ^/wp-config\\.php|/(?:uploads|files)/.*\\.php$ {\n            deny all;\n        }\n")
+		}
 		w("        location ~ \\.php$ {\n")
 		phpBlock(b, s, sock, "            ")
 		w("        }\n    }\n")
@@ -268,6 +280,7 @@ server {
     listen [::]:80 default_server;
     server_name _;
     location ^~ /.well-known/acme-challenge/ {
+        allow all;
         alias /var/lib/zit-acme/challenges/;
         default_type text/plain;
         try_files $uri =404;
@@ -297,7 +310,8 @@ func appLocations(b *strings.Builder, s Site) {
 		w("%sproxy_set_header Upgrade $http_upgrade;\n%sproxy_set_header Connection $hz_connection_upgrade;\n%sproxy_read_timeout 300s;\n", in, in, in)
 	}
 	for i, p := range s.Protected {
-		w("    location ^~ %s/ {\n        auth_basic \"Protected\";\n        auth_basic_user_file %s;\n        try_files $uri @hz_app;\n    }\n", p.Path, HtpasswdPath(s.ID, i))
+		// ^~ skips the server-level hidden-file deny: repeated inside.
+		w("    location ^~ %s/ {\n        auth_basic \"Protected\";\n        auth_basic_user_file %s;\n        try_files $uri @hz_app;\n        location ~ /\\.(?!well-known/) {\n            deny all;\n        }\n    }\n", p.Path, HtpasswdPath(s.ID, i))
 	}
 	w("    location / {\n        try_files $uri @hz_app;\n    }\n")
 	w("    location @hz_app {\n")

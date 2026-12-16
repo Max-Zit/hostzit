@@ -290,6 +290,27 @@ func TestNginxSecurity(t *testing.T) {
 	if strings.Count(out, "{") != strings.Count(out, "}") {
 		t.Fatal("unbalanced braces")
 	}
+	// Let's Encrypt must pass the IP rules (they would inherit "deny all").
+	if strings.Count(out, "location ^~ /.well-known/acme-challenge/ {\n        allow all;") != 1 || !strings.Contains(NginxBase(), "acme-challenge/ {\n        allow all;") {
+		t.Errorf("ACME location without allow all:\n%s", out)
+	}
+	s.TLS = true
+	if o, _ := NginxSite(s); strings.Count(o, "acme-challenge/ {\n        allow all;") != 2 {
+		t.Errorf("HTTPS ACME location without allow all:\n%s", o)
+	}
+	s.TLS = false
+	// ^~ skips the server-level regex denies: they are repeated inside the
+	// protected folder, before its PHP location.
+	prot := out[strings.Index(out, "location ^~ /private/ {"):]
+	hidden, wp, php := strings.Index(prot, `location ~ /\.(?!well-known/) {`), strings.Index(prot, `location ~* ^/wp-config\.php|/(?:uploads|files)/.*\.php$ {`), strings.Index(prot, `location ~ \.php$ {`)
+	if hidden < 0 || wp < 0 || php < 0 || hidden > php || wp > php {
+		t.Errorf("protected folder without the hidden-file/uploads denies:\n%s", prot)
+	}
+	s.App = "api"
+	if o, _ := NginxSite(s); !strings.Contains(o, "try_files $uri @hz_app;\n        location ~ /\\.(?!well-known/) {\n            deny all;") {
+		t.Errorf("app protected folder without the hidden-file deny:\n%s", o)
+	}
+	s.App = ""
 	for i, bad := range []func(*Site){
 		func(s *Site) { s.IPAllow = []string{"1.2.3.4; allow all"} },
 		func(s *Site) { s.IPDeny = []string{"10.0.0.0/33"} },
