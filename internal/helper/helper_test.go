@@ -590,3 +590,21 @@ func TestDBImportTempUser(t *testing.T) {
 		t.Fatalf("calls %v", fr.calls)
 	}
 }
+
+// redis-cli runs as the account in its cage: the socket folder is the
+// account's, and root followed a link there to another account's Redis.
+func TestRedisCLIInCage(t *testing.T) {
+	h, fr, root, _ := newTest(t)
+	_ = os.MkdirAll(filepath.Join(root, "var/lib/hostzit/cages/shop/.hz"), 0o755)
+	if r := call(t, h, "redis.flush", redisArgs{Account: "shop"}); !r.OK {
+		t.Fatalf("flush: %+v", r)
+	}
+	for _, c := range fr.calls {
+		if strings.HasPrefix(c, "redis-cli") {
+			t.Fatalf("redis-cli as root: %q", c)
+		}
+	}
+	if !fr.has("-p User=shop") || !fr.has("-- /usr/bin/redis-cli -s /.sock/redis.sock FLUSHALL") {
+		t.Fatalf("calls %v", fr.calls)
+	}
+}
