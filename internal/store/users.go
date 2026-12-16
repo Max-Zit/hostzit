@@ -190,6 +190,13 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// Lock the enabled administrators first: under READ COMMITTED two
+	// administrators demoting each other at once would each still count
+	// the other and leave none. The second one waits here and then counts
+	// what the first one left.
+	if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE role='admin' AND NOT disabled ORDER BY id FOR UPDATE`); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE users SET display_name=$2, role=$3, disabled=$4 WHERE id=$1`,
 		id, strings.TrimSpace(displayName), role, disabled)
 	if err != nil {
