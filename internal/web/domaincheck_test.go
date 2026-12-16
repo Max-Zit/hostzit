@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/max-zit/hostzit/internal/store"
 )
 
 type fakeResolver struct {
@@ -254,5 +256,71 @@ func TestZoneOverAnotherCustomersSite(t *testing.T) {
 	}
 	if _, err := e.st.CreateZone(ctx, alpha.ID, "www.shop.example.com", nil); err != nil {
 		t.Fatalf("owner's zone: %v", err)
+	}
+}
+
+// A name the customer already has (website name, alias) is not checked
+// again on save, and the customer's own zone is not blocked by another
+// account's website inside it: otherwise one later website of another
+// customer locks the owner out of saving its own site.
+func TestSiteSaveNextToAnotherCustomersSite(t *testing.T) {
+	fr := &fakeResolver{txt: map[string][]string{}, ip: map[string][]net.IPAddr{}, ns: map[string][]*net.NS{}}
+	old := domainResolver
+	domainResolver = fr
+	t.Cleanup(func() { domainResolver = old })
+
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	a.ok("/settings/hosting", url.Values{"mode": {"shared"}, "server_name": {"host1.hostzit.test"}, "ipv4": {"192.0.2.10"}, "nameservers": {"ns1.hostzit.test\nns2.hostzit.test"},
+		"default_php": {"8.4"}, "grace_days": {"14"}, "spf": {"v=spf1 a mx ~all"}})
+	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"9"}, "max_dbs": {"1"}, "max_zones": {"9"}, "disk_mb": {"100"}, "inodes": {"0"},
+		"cpu_percent": {"100"}, "memory_mb": {"512"}, "processes": {"50"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"16"}})
+	x := DefaultSecurity
+	x.DomainCheck = true
+	if err := e.st.SetSetting(ctx, settingSecurity, x); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"agency.com", "www.agency.com", "new.agency.com", "agency.org"} {
+		fr.ip[n] = []net.IPAddr{{IP: net.ParseIP("192.0.2.10")}}
+	}
+	a.ok("/customers/new", url.Values{"username": {"alpha"}, "package": {"1"}, "domain": {"agency.com"}, "password": {"alpha password 123"}})
+	a.ok("/customers/new", url.Values{"username": {"beta"}, "package": {"1"}, "password": {"beta password 123"}})
+	alpha, err := e.st.CustomerByRef(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := e.st.CustomerByRef(ctx, "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := e.client(e.panel.URL)
+	c.ok("/login", url.Values{"username": {"alpha"}, "password": {"alpha password 123"}})
+	c.ok("/dns", url.Values{"zone": {"agency.com"}})
+	sites, _ := e.st.Sites(ctx, alpha.ID)
+	if len(sites) != 1 {
+		t.Fatalf("sites of alpha: %d", len(sites))
+	}
+	sid := "/sites/" + itoa(sites[0].ID)
+	form := url.Values{"php": {"8.4"}, "doc_root": {"sites/agency.com/public"}, "upload_mb": {"16"}, "aliases": {"agency.org"}}
+	c.ok(sid, form)
+	// a website of beta inside alpha's zone and below alpha's alias (from
+	// before the zone, an import, a transfer)
+	if err := e.st.SaveSite(ctx, &store.Site{CustomerID: beta.ID, Account: "beta", Domain: "client.agency.com", PHPVersion: "8.4", DocRoot: "sites/client.agency.com/public", UploadMB: 16}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveSite(ctx, &store.Site{CustomerID: beta.ID, Account: "beta", Domain: "shop.agency.org", PHPVersion: "8.4", DocRoot: "sites/shop.agency.org/public", UploadMB: 16}); err != nil {
+		t.Fatal(err)
+	}
+	// alpha saves its website with the alias it had
+	c.ok(sid, form)
+	// a new alias and a new website in alpha's own zone
+	form.Set("aliases", "agency.org new.agency.com")
+	c.ok(sid, form)
+	c.ok("/sites/new", url.Values{"domain": {"www2.agency.com"}})
+	// a new name at or above beta's website outside alpha's zone is still refused
+	form.Set("aliases", "agency.org new.agency.com shop.agency.org")
+	if st, body, _ := c.post(sid, form); st != http.StatusBadRequest || !strings.Contains(body, "another account") {
+		t.Fatalf("alias over another customer's site: %d\n%s", st, body)
 	}
 }

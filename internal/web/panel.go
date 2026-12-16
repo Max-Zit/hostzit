@@ -185,8 +185,14 @@ func (s *Server) nameTaken(ctx context.Context, customerID int64, dom string) er
 			return errors.New("names of the server itself cannot be used")
 		}
 	}
-	if z, err := s.store.ZoneFor(ctx, dom); err == nil && z.CustomerID != customerID {
-		return errors.New("this domain belongs to another account on this server")
+	if z, err := s.store.ZoneFor(ctx, dom); err == nil {
+		if z.CustomerID != customerID {
+			return errors.New("this domain belongs to another account on this server")
+		}
+		// the customer's own zone: it decides the names below it (a website
+		// another account had there before the zone stays that account's, but
+		// does not block the zone owner's own names)
+		return nil
 	}
 	// A website of another account at or below the name: its A record
 	// points here, so the ownership check would pass for anyone, and a zone
@@ -335,11 +341,18 @@ func (s *Server) handleSiteUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var aliases []string
+	// only names new to the website are checked: a name that passed before
+	// stays, even when another account has a website below it by now
+	had := append([]string{x.Domain}, x.Aliases...)
 	for _, a := range strings.Fields(strings.ReplaceAll(r.FormValue("aliases"), ",", " ")) {
 		n, err := hosting.NormalizeDomain(a)
 		if err != nil {
 			s.showSite(w, r, http.StatusBadRequest, c, x, err.Error())
 			return
+		}
+		if slices.Contains(had, n) {
+			aliases = append(aliases, n)
+			continue
 		}
 		if err := s.domainAllowed(r, c, n); err != nil {
 			s.showSite(w, r, http.StatusBadRequest, c, x, n+": "+pageErr(s.lang(r, userFrom(r)), err))
