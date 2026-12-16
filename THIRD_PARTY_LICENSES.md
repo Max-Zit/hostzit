@@ -5,7 +5,7 @@ Its programs contain the following components under their own licenses, all comp
 
 | Component | Version | License |
 |---|---|---|
-| Go standard library and runtime | go1.27.4 | BSD-3-Clause |
+| Go standard library and runtime | go1.27.5 | BSD-3-Clause |
 | github.com/coreos/go-oidc/v3 | v3.22.0 | Apache-2.0 |
 | github.com/fergusstrange/embedded-postgres | v1.34.0 | MIT |
 | github.com/go-jose/go-jose/v4 | v4.1.9 | Apache-2.0 |
