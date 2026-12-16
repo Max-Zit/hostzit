@@ -74,6 +74,8 @@ func (f *fakeRun) run(_ context.Context, stdin []byte, name string, args ...stri
 }
 
 func (f *fakeRun) has(sub string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, c := range f.calls {
 		if strings.Contains(c, sub) {
 			return true
