@@ -147,7 +147,13 @@ install -d -m 0700 -o hostzit -g hostzit /var/lib/hostzit/panel
 install -d -m 0750 -o root -g hostzit /etc/hostzit
 if [ ! -f /etc/hostzit/server.env ]; then
 	pw=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 30)
-	runuser -u postgres -- psql -q -c "CREATE ROLE hostzit LOGIN PASSWORD '$pw'" 2>/dev/null || runuser -u postgres -- psql -q -c "ALTER ROLE hostzit PASSWORD '$pw'"
+	# The password goes in on stdin (not on a command line) and only into a
+	# statement that cannot fail: a failed CREATE ROLE (role exists from an
+	# earlier run) would be written with its password to the PostgreSQL log.
+	runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 <<EOF
+\set pw '$pw'
+SELECT format('%s ROLE hostzit LOGIN PASSWORD %L', CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hostzit') THEN 'ALTER' ELSE 'CREATE' END, :'pw') \gexec
+EOF
 	runuser -u postgres -- psql -q -tc "SELECT 1 FROM pg_database WHERE datname='hostzit'" | grep -q 1 || runuser -u postgres -- createdb -O hostzit hostzit
 	umask 027
 	printf 'HOSTZIT_DB=postgres://hostzit:%s@127.0.0.1/hostzit?sslmode=disable\n' "$pw" > /etc/hostzit/server.env
@@ -165,6 +171,9 @@ if [ "$DNS" = 1 ]; then
 	fi
 	[ -f /etc/hostzit/pdns-api.key ] || { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' > /etc/hostzit/pdns-api.key; chmod 600 /etc/hostzit/pdns-api.key; }
 	rm -f /etc/powerdns/pdns.d/bind.conf
+	# holds the API key: never readable by others, not even for a moment
+	rm -f /etc/powerdns/pdns.d/hostzit.conf
+	(umask 077; : > /etc/powerdns/pdns.d/hostzit.conf)
 	cat > /etc/powerdns/pdns.d/hostzit.conf <<EOF
 # HostZit (generated)
 launch=gsqlite3

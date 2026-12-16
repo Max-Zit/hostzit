@@ -100,6 +100,7 @@ func TestSiteValidate(t *testing.T) {
 		func(s *Site) { s.Redirects = []Redirect{{From: "/a", To: "javascript:alert(1)", Code: 301}} },
 		func(s *Site) { s.Redirects = []Redirect{{From: "/a", To: "/b", Code: 200}} },
 		func(s *Site) { s.Redirects = []Redirect{{From: "/../x", To: "/b", Code: 301}} },
+		func(s *Site) { s.Redirects = []Redirect{{From: "/a%20b", To: "/b", Code: 301}} },
 		func(s *Site) { s.Account = "Root" },
 	}
 	for i, f := range bad {
@@ -324,6 +325,7 @@ func TestNginxSecurity(t *testing.T) {
 			s.Protected = []Protected{{Path: "/p", Users: []HTUser{{Name: "a:b", Hash: s.Protected[0].Users[0].Hash}}}}
 		},
 		func(s *Site) { s.Protected = []Protected{{Path: "/p {", Users: s.Protected[0].Users}} },
+		func(s *Site) { s.Protected = []Protected{{Path: "/my%20dir", Users: s.Protected[0].Users}} },
 		func(s *Site) { s.Protected = []Protected{{Path: "/p", Users: []HTUser{{Name: "a", Hash: "plain"}}}} },
 		func(s *Site) { s.Protected = []Protected{{Path: "/p"}} },
 	} {

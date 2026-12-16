@@ -196,7 +196,10 @@ func (s Site) Names() []string {
 	return n
 }
 
-var redirectPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]{0,200}$`)
+// redirectPathRE: no %, because nginx matches locations against the decoded
+// path: "/my%20dir" would never match, and a protected folder written so
+// would stay open.
+var redirectPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,200}$`)
 var redirectURLRE = regexp.MustCompile(`^(https?://[a-z0-9.-]{1,253}(:[0-9]{1,5})?)?/[A-Za-z0-9._~/%?&=+#-]{0,500}$`)
 
 // Validate checks the site; the renderers call it again.
