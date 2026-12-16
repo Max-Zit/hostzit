@@ -16,6 +16,11 @@ func (h *Helper) wafInstall(ctx context.Context, _ struct{}) (any, error) {
 	if !h.Sys.Exists("/usr/share/modsecurity-crs/rules") || !h.Sys.Exists("/etc/modsecurity/crs/crs-setup.conf") {
 		return nil, userErr("the OWASP Core Rule Set is missing after the installation")
 	}
+	unlock, err := h.lockNginx()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := h.writeModSec(); err != nil {
 		return nil, err
 	}
