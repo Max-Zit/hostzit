@@ -6,7 +6,7 @@ Its programs contain the following components under their own licenses, all comp
 | Component | Version | License |
 |---|---|---|
 | Go standard library and runtime | go1.27.4 | BSD-3-Clause |
-| github.com/coreos/go-oidc/v3 | v3.21.0 | Apache-2.0 |
+| github.com/coreos/go-oidc/v3 | v3.22.0 | Apache-2.0 |
 | github.com/fergusstrange/embedded-postgres | v1.34.0 | MIT |
 | github.com/go-jose/go-jose/v4 | v4.1.9 | Apache-2.0 |
 | github.com/jackc/pgpassfile | v1.0.0 | MIT |
@@ -18,11 +18,11 @@ Its programs contain the following components under their own licenses, all comp
 | github.com/oschwald/maxminddb-golang/v2 | v2.9.1 | ISC |
 | github.com/pkg/sftp | v1.13.13 | BSD-2-Clause |
 | github.com/xi2/xz | v0.0.0-20171230120015-48954b6210f8 | Public domain |
-| golang.org/x/crypto | v0.59.0 | BSD-3-Clause |
-| golang.org/x/net | v0.63.0 | BSD-3-Clause |
+| golang.org/x/crypto | v0.60.0 | BSD-3-Clause |
+| golang.org/x/net | v0.64.0 | BSD-3-Clause |
 | golang.org/x/oauth2 | v0.38.0 | BSD-3-Clause |
 | golang.org/x/sync | v0.25.0 | BSD-3-Clause |
-| golang.org/x/sys | v0.50.0 | BSD-3-Clause |
+| golang.org/x/sys | v0.51.0 | BSD-3-Clause |
 | golang.org/x/term | v0.48.0 | BSD-3-Clause |
 | golang.org/x/text | v0.44.0 | BSD-3-Clause |
 | rsc.io/qr | v0.2.0 | BSD-3-Clause |
@@ -64,7 +64,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## github.com/coreos/go-oidc/v3 v3.21.0 (Apache-2.0)
+## github.com/coreos/go-oidc/v3 v3.22.0 (Apache-2.0)
 
 ```
 Apache License
@@ -712,7 +712,7 @@ Licensing of github.com/xi2/xz
     This software is provided "as is", without any warranty.
 ```
 
-## golang.org/x/crypto v0.59.0 (BSD-3-Clause)
+## golang.org/x/crypto v0.60.0 (BSD-3-Clause)
 
 ```
 Copyright 2009 The Go Authors.
@@ -744,7 +744,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## golang.org/x/net v0.63.0 (BSD-3-Clause)
+## golang.org/x/net v0.64.0 (BSD-3-Clause)
 
 ```
 Copyright 2009 The Go Authors.
@@ -840,7 +840,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## golang.org/x/sys v0.50.0 (BSD-3-Clause)
+## golang.org/x/sys v0.51.0 (BSD-3-Clause)
 
 ```
 Copyright 2009 The Go Authors.
