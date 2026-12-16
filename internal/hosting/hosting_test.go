@@ -251,6 +251,9 @@ func TestOnCalendar(t *testing.T) {
 		"@daily":          "*-*-* 0:0:00",
 		"5,35 8-18 * * *": "*-*-* 8..18:5,35:00",
 		"0 4 * * 0":       "Sun *-*-* 4:0:00",
+		// cron: day of month OR weekday when both are set
+		"0 4 1,15 * 1": "*-*-1,15 4:0:00; Mon *-*-* 4:0:00",
+		"0 4 */2 * 1":  "Mon *-*-1/2 4:0:00",
 	}
 	for in, want := range cases {
 		if got, err := OnCalendar(in); err != nil || got != want {
@@ -261,6 +264,9 @@ func TestOnCalendar(t *testing.T) {
 		if got, err := OnCalendar(bad); err == nil {
 			t.Errorf("%q accepted as %q", bad, got)
 		}
+	}
+	if _, tm, err := CronUnits("shop", CronJob{ID: 5, Schedule: "0 4 1 * 1", Command: "x"}); err != nil || !strings.Contains(tm, "OnCalendar=*-*-1 4:0:00\nOnCalendar=Mon *-*-* 4:0:00\n") {
+		t.Fatal(tm, err)
 	}
 	s, tm, err := CronUnits("shop", CronJob{ID: 4, Schedule: "*/5 * * * *", Command: "php x.php"})
 	if err != nil || !strings.Contains(s, "ExecStart=/bin/bash /home/shop/.hz-cron/4.sh") || !strings.Contains(s, "RootDirectory=/var/lib/hostzit/cages/shop") || !strings.Contains(tm, "OnCalendar=*-*-* *:0/5:00") {

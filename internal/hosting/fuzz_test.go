@@ -180,7 +180,9 @@ func FuzzCron(f *testing.F) {
 			t.Fatalf("valid job not rendered: %v", err)
 		}
 		// the schedule must not add lines (directives) to the timer unit
-		if n := strings.Count(tmr, "\n"); n != strings.Count(mustTimer(t), "\n") {
+		// other than its one or two OnCalendar= lines
+		cals := strings.Count(tmr, "\nOnCalendar=")
+		if n := strings.Count(tmr, "\n") - cals; cals < 1 || cals > 2 || n != strings.Count(mustTimer(t), "\n")-1 {
 			t.Fatalf("schedule %q changed the timer unit:\n%s", sched, tmr)
 		}
 		_ = svc

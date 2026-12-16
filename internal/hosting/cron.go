@@ -79,41 +79,55 @@ func cronField(f string, lo, hi int, dow bool) (string, error) {
 	return strings.Join(parts, ","), nil
 }
 
-// OnCalendar converts a cron schedule into a systemd calendar expression.
+// OnCalendar converts a cron schedule into systemd calendar expressions,
+// joined with "; " (to check and show a schedule; CronUnits writes them
+// one per line).
 func OnCalendar(cron string) (string, error) {
+	cals, err := OnCalendars(cron)
+	return strings.Join(cals, "; "), err
+}
+
+// OnCalendars converts a cron schedule into systemd calendar expressions.
+// cron runs a job when the day of the month OR the weekday matches if both
+// are restricted (neither starts with *), but one systemd expression needs
+// both: that case becomes two expressions (the timer fires on either).
+func OnCalendars(cron string) ([]string, error) {
 	cron = strings.TrimSpace(cron)
 	if m, ok := cronMacros[cron]; ok {
 		cron = m
 	}
 	f := strings.Fields(cron)
 	if len(f) != 5 {
-		return "", errors.New("the schedule needs 5 fields: minute hour day month weekday (e.g. */15 * * * *)")
+		return nil, errors.New("the schedule needs 5 fields: minute hour day month weekday (e.g. */15 * * * *)")
 	}
 	min, err := cronField(f[0], 0, 59, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	hour, err := cronField(f[1], 0, 23, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	dom, err := cronField(f[2], 1, 31, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	mon, err := cronField(f[3], 1, 12, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	out := ""
-	if f[4] != "*" {
-		dow, err := cronField(f[4], 0, 7, true)
-		if err != nil {
-			return "", err
-		}
-		out = dow + " "
+	at := " " + hour + ":" + min + ":00"
+	if f[4] == "*" {
+		return []string{"*-" + mon + "-" + dom + at}, nil
 	}
-	return out + "*-" + mon + "-" + dom + " " + hour + ":" + min + ":00", nil
+	dow, err := cronField(f[4], 0, 7, true)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(f[2], "*") {
+		return []string{"*-" + mon + "-" + dom + at, dow + " *-" + mon + "-*" + at}, nil
+	}
+	return []string{dow + " *-" + mon + "-" + dom + at}, nil
 }
 
 // CheckCommand checks a cron command (one line).
@@ -129,7 +143,7 @@ func CronUnits(account string, j CronJob) (service, timer string, err error) {
 	if err := ValidAccount(account); err != nil {
 		return "", "", err
 	}
-	cal, err := OnCalendar(j.Schedule)
+	cals, err := OnCalendars(j.Schedule)
 	if err != nil {
 		return "", "", err
 	}
@@ -164,6 +178,6 @@ Environment=HOME=%[6]s TMPDIR=/tmp PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash %[6]s/.hz-cron/%[2]d.sh
 TimeoutStartSec=6h
 `, account, j.ID, CageUnitName(account), SliceName(account), CageDir(account), HomeDir(account))
-	timer = fmt.Sprintf("# HostZit (generated, do not edit)\n[Unit]\nDescription=Schedule of job %d of %s\n\n[Timer]\nOnCalendar=%s\nAccuracySec=30s\nUnit=%s.service\n\n[Install]\nWantedBy=timers.target\n", j.ID, account, cal, name)
+	timer = fmt.Sprintf("# HostZit (generated, do not edit)\n[Unit]\nDescription=Schedule of job %d of %s\n\n[Timer]\nOnCalendar=%s\nAccuracySec=30s\nUnit=%s.service\n\n[Install]\nWantedBy=timers.target\n", j.ID, account, strings.Join(cals, "\nOnCalendar="), name)
 	return service, timer, nil
 }
