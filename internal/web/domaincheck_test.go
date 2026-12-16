@@ -119,8 +119,10 @@ func TestDomainOwnershipCheck(t *testing.T) {
 		t.Fatalf("subdomain of own zone: %d", st)
 	}
 	// DNS zones are checked the same way
-	if st, _, loc := c.post("/dns", url.Values{"zone": {"stranger.example"}}); st != http.StatusSeeOther || loc != "/dns" {
-		t.Fatalf("zone without proof: %d %s", st, loc)
+	// the long message with the TXT token is shown on the page itself (it
+	// does not fit the flash cookie)
+	if st, body, _ := c.post("/dns", url.Values{"zone": {"stranger.example"}}); st != http.StatusBadRequest || !strings.Contains(body, "_hostzit-verify.stranger.example") || !strings.Contains(body, "hostzit-verify=") {
+		t.Fatalf("zone without proof: %d\n%s", st, body)
 	}
 	if z, err := e.st.ZoneByName(ctx, "stranger.example"); err == nil {
 		t.Fatalf("zone created without proof: %v", z)
@@ -213,8 +215,8 @@ func TestZoneOverAnotherCustomersSite(t *testing.T) {
 	b := e.client(e.panel.URL)
 	b.ok("/login", url.Values{"username": {"beta"}, "password": {"beta password 123"}})
 	for _, dom := range []string{"example.com", "shop.example.com"} {
-		if st, _, loc := b.post("/dns", url.Values{"zone": {dom}}); st != http.StatusSeeOther || loc != "/dns" {
-			t.Fatalf("zone %s over another customer's site: %d %s", dom, st, loc)
+		if st, body, _ := b.post("/dns", url.Values{"zone": {dom}}); st != http.StatusBadRequest || !strings.Contains(body, "belongs to another account") {
+			t.Fatalf("zone %s over another customer's site: %d\n%s", dom, st, body)
 		}
 		if _, err := e.st.ZoneByName(ctx, dom); err == nil {
 			t.Fatalf("zone %s created over another customer's site", dom)
