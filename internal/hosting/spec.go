@@ -196,10 +196,16 @@ func (s Site) Names() []string {
 	return n
 }
 
-// redirectPathRE: no %, because nginx matches locations against the decoded
-// path: "/my%20dir" would never match, and a protected folder written so
-// would stay open.
-var redirectPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,200}$`)
+// redirectPathRE: what a stored redirect source or protected folder may be.
+// It still takes %, so websites saved before % was refused keep applying
+// (certificates, the HTTP/2 switch, country rules re-render every site).
+// New input is held to InputPathRE.
+var redirectPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]{0,200}$`)
+
+// InputPathRE: no % in new redirect sources and protected folders, because
+// nginx matches locations against the decoded path: "/my%20dir" would never
+// match, and a protected folder written so would stay open.
+var InputPathRE = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,200}$`)
 var redirectURLRE = regexp.MustCompile(`^(https?://[a-z0-9.-]{1,253}(:[0-9]{1,5})?)?/[A-Za-z0-9._~/%?&=+#-]{0,500}$`)
 
 // Validate checks the site; the renderers call it again.

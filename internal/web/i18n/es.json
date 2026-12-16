@@ -1410,6 +1410,7 @@
   "pending": "pendiente",
   "published": "publicado",
   "queued": "en cola",
+  "redirects: a new source must be a path such as /old-page, without %": "redirecciones: un origen nuevo debe ser una ruta como /pagina-antigua, sin %",
   "redirects: one per line, e.g. /old /new 301": "redirecciones: una por línea, p. ej. /viejo /nuevo 301",
   "refused by the receiver": "rechazado por el receptor",
   "rejected": "rechazado",

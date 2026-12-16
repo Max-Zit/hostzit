@@ -27,6 +27,7 @@ import (
 
 	"github.com/max-zit/hostzit/internal/backup"
 	"github.com/max-zit/hostzit/internal/helper"
+	"github.com/max-zit/hostzit/internal/hosting"
 	"github.com/max-zit/hostzit/internal/store"
 	"github.com/max-zit/hostzit/internal/testdb"
 )
@@ -812,5 +813,18 @@ func TestAPITokenOfDemotedOwner(t *testing.T) {
 		if st := call(m[0], m[1]); st != http.StatusForbidden {
 			t.Fatalf("viewer's token: %s %s answered %d", m[0], m[1], st)
 		}
+	}
+}
+
+// A redirect source with % saved before % was refused stays when the
+// website is saved again; a new one is refused (nginx compares the
+// decoded path, so it would never match).
+func TestNewRedirectPaths(t *testing.T) {
+	old := []hosting.Redirect{{From: "/a%20b", To: "/b", Code: 301}}
+	if err := newRedirectPaths(old, []hosting.Redirect{{From: "/a%20b", To: "/c", Code: 302}, {From: "/new", To: "/b", Code: 301}}); err != nil {
+		t.Fatalf("stored source refused: %v", err)
+	}
+	if err := newRedirectPaths(old, []hosting.Redirect{{From: "/x%20y", To: "/b", Code: 301}}); err == nil {
+		t.Fatal("new source with % accepted")
 	}
 }

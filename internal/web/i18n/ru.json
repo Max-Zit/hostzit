@@ -1410,6 +1410,7 @@
   "pending": "ожидает",
   "published": "опубликовано",
   "queued": "в очереди",
+  "redirects: a new source must be a path such as /old-page, without %": "перенаправления: новый источник должен быть путём вида /old-page, без %",
   "redirects: one per line, e.g. /old /new 301": "перенаправления: по одному в строке, например /old /new 301",
   "refused by the receiver": "отклонено получателем",
   "rejected": "отклонено",

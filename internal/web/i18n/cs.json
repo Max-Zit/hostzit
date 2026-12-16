@@ -1410,6 +1410,7 @@
   "pending": "čeká",
   "published": "zveřejněno",
   "queued": "ve frontě",
+  "redirects: a new source must be a path such as /old-page, without %": "přesměrování: nový zdroj musí být cesta jako /stara-stranka, bez %",
   "redirects: one per line, e.g. /old /new 301": "přesměrování: jedno na řádek, např. /stare /nove 301",
   "refused by the receiver": "odmítnuto příjemcem",
   "rejected": "zamítnuto",

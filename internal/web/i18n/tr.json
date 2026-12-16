@@ -1410,6 +1410,7 @@
   "pending": "bekliyor",
   "published": "yayımlandı",
   "queued": "kuyrukta",
+  "redirects: a new source must be a path such as /old-page, without %": "yönlendirmeler: yeni bir kaynak /eski-sayfa gibi bir yol olmalı, % içermemeli",
   "redirects: one per line, e.g. /old /new 301": "yönlendirmeler: satır başına bir tane, örn. /eski /yeni 301",
   "refused by the receiver": "alıcı tarafından reddedildi",
   "rejected": "reddedildi",

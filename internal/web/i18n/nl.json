@@ -1410,6 +1410,7 @@
   "pending": "in afwachting",
   "published": "gepubliceerd",
   "queued": "in wachtrij",
+  "redirects: a new source must be a path such as /old-page, without %": "doorverwijzingen: een nieuwe bron moet een pad zijn zoals /oude-pagina, zonder %",
   "redirects: one per line, e.g. /old /new 301": "omleidingen: één per regel, bijv. /oud /nieuw 301",
   "refused by the receiver": "geweigerd door de ontvanger",
   "rejected": "afgewezen",

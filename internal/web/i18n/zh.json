@@ -1410,6 +1410,7 @@
   "pending": "待处理",
   "published": "已发布",
   "queued": "排队中",
+  "redirects: a new source must be a path such as /old-page, without %": "重定向：新的来源必须是类似 /old-page 的路径，不能包含 %",
   "redirects: one per line, e.g. /old /new 301": "重定向：每行一条，例如 /old /new 301",
   "refused by the receiver": "被收件方拒绝",
   "rejected": "已拒绝",

@@ -1410,6 +1410,7 @@
   "pending": "na čekanju",
   "published": "objavljeno",
   "queued": "u redu",
+  "redirects: a new source must be a path such as /old-page, without %": "preusmeravanja: novi izvor mora biti putanja kao /stara-strana, bez %",
   "redirects: one per line, e.g. /old /new 301": "preusmeravanja: jedno po redu, npr. /staro /novo 301",
   "refused by the receiver": "odbio primalac",
   "rejected": "odbijeno",

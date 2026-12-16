@@ -100,7 +100,6 @@ func TestSiteValidate(t *testing.T) {
 		func(s *Site) { s.Redirects = []Redirect{{From: "/a", To: "javascript:alert(1)", Code: 301}} },
 		func(s *Site) { s.Redirects = []Redirect{{From: "/a", To: "/b", Code: 200}} },
 		func(s *Site) { s.Redirects = []Redirect{{From: "/../x", To: "/b", Code: 301}} },
-		func(s *Site) { s.Redirects = []Redirect{{From: "/a%20b", To: "/b", Code: 301}} },
 		func(s *Site) { s.Account = "Root" },
 	}
 	for i, f := range bad {
@@ -325,7 +324,6 @@ func TestNginxSecurity(t *testing.T) {
 			s.Protected = []Protected{{Path: "/p", Users: []HTUser{{Name: "a:b", Hash: s.Protected[0].Users[0].Hash}}}}
 		},
 		func(s *Site) { s.Protected = []Protected{{Path: "/p {", Users: s.Protected[0].Users}} },
-		func(s *Site) { s.Protected = []Protected{{Path: "/my%20dir", Users: s.Protected[0].Users}} },
 		func(s *Site) { s.Protected = []Protected{{Path: "/p", Users: []HTUser{{Name: "a", Hash: "plain"}}}} },
 		func(s *Site) { s.Protected = []Protected{{Path: "/p"}} },
 	} {
@@ -503,5 +501,29 @@ func TestSSHDConfigStrongAlgorithms(t *testing.T) {
 				t.Errorf("appliance line not the same in the drop-in: %s", l)
 			}
 		}
+	}
+}
+
+// A site saved with % in a redirect source or protected folder (before %
+// was refused on input) still validates and renders, so certificates, the
+// HTTP/2 switch and country rules can apply it again; new input is held to
+// InputPathRE.
+func TestStoredPercentPathsApply(t *testing.T) {
+	s := testSite()
+	s.Redirects = []Redirect{{From: "/a%20b", To: "/b", Code: 301}}
+	s.Protected = []Protected{{Path: "/my%20dir", Users: []HTUser{{Name: "a", Hash: "$2y$11$" + strings.Repeat("a", 53)}}}}
+	if err := s.Validate(); err != nil {
+		t.Fatalf("stored site with %% refused: %v", err)
+	}
+	if _, err := NginxSite(s); err != nil {
+		t.Fatalf("stored site with %% not rendered: %v", err)
+	}
+	for _, p := range []string{"/a%20b", "/my%2fdir"} {
+		if InputPathRE.MatchString(p) {
+			t.Errorf("input %q accepted", p)
+		}
+	}
+	if !InputPathRE.MatchString("/old-page/x_y.html") {
+		t.Error("plain input path refused")
 	}
 }

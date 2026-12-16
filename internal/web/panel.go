@@ -305,6 +305,21 @@ func (s *Server) handleSite(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// newRedirectPaths holds redirect sources the website did not have yet to
+// hosting.InputPathRE (no %: nginx compares the decoded path, so the
+// redirect would never match). Sources saved before stay as they are.
+func newRedirectPaths(old, red []hosting.Redirect) error {
+	for _, rd := range red {
+		if slices.ContainsFunc(old, func(o hosting.Redirect) bool { return o.From == rd.From }) {
+			continue
+		}
+		if !hosting.InputPathRE.MatchString(rd.From) {
+			return errors.New("redirects: a new source must be a path such as /old-page, without %")
+		}
+	}
+	return nil
+}
+
 func parseRedirects(text string) ([]hosting.Redirect, error) {
 	var out []hosting.Redirect
 	for _, l := range strings.Split(text, "\n") {
@@ -361,6 +376,9 @@ func (s *Server) handleSiteUpdate(w http.ResponseWriter, r *http.Request) {
 		aliases = append(aliases, n)
 	}
 	red, err := parseRedirects(r.FormValue("redirects"))
+	if err == nil {
+		err = newRedirectPaths(x.Redirects, red)
+	}
 	if err != nil {
 		s.showSite(w, r, http.StatusBadRequest, c, x, err.Error())
 		return

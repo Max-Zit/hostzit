@@ -1410,6 +1410,7 @@
   "pending": "保留中",
   "published": "公開済み",
   "queued": "待機中",
+  "redirects: a new source must be a path such as /old-page, without %": "リダイレクト：新しい転送元は /old-page のようなパスで、% を含めないでください",
   "redirects: one per line, e.g. /old /new 301": "リダイレクト：1 行に 1 つ（例：/old /new 301）",
   "refused by the receiver": "受信側が拒否",
   "rejected": "却下",
