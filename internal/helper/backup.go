@@ -165,7 +165,7 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	}
 	defer cleanup()
 	home := hosting.HomeDir(a.Account)
-	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-extra-file=/tmp/"+cnf, a.DB, "-e", "source "+home+"/"+rel)
+	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-file=/tmp/"+cnf, a.DB, "-e", "source "+home+"/"+rel)
 	if err != nil {
 		return nil, userErr("import failed: " + tail(string(out)+" "+err.Error(), 400))
 	}

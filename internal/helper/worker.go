@@ -289,13 +289,18 @@ func (h *Helper) cageArgs(account string) []string {
 
 // inCage runs a program as the account inside its cage.
 func (h *Helper) inCage(ctx context.Context, account string, stdin []byte, argv ...string) ([]byte, error) {
+	return h.inCageProps(ctx, account, stdin, nil, argv...)
+}
+
+// inCageProps is inCage with more unit properties ("-p", "RuntimeMaxSec=150").
+func (h *Helper) inCageProps(ctx context.Context, account string, stdin []byte, props []string, argv ...string) ([]byte, error) {
 	if err := hosting.ValidAccount(account); err != nil {
 		return nil, err
 	}
 	if !h.Sys.Exists(hosting.CageDir(account) + "/.hz") {
 		return nil, userErr("the account's file system view is not ready")
 	}
-	args := append(h.cageArgs(account), "--")
+	args := append(append(h.cageArgs(account), props...), "--")
 	return h.Sys.Run(ctx, stdin, "systemd-run", append(args, argv...)...)
 }
 

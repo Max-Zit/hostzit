@@ -515,8 +515,25 @@ func TestDBQuery(t *testing.T) {
 		}
 	}
 	if !strings.HasPrefix(client, "systemd-run ") || !strings.Contains(client, "-p User=shop") || !strings.Contains(client, "RootDirectory=/var/lib/hostzit/cages/shop") ||
-		!strings.Contains(client, "-- /usr/bin/mariadb --defaults-extra-file=/tmp/.hzq-") || !strings.Contains(client, " --sandbox ") || !strings.Contains(client, "--database=shop_wp") {
+		!strings.Contains(client, "-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || !strings.Contains(client, " --sandbox ") || !strings.Contains(client, "--database=shop_wp") ||
+		strings.Contains(client, "--defaults-extra-file") || !strings.Contains(client, "-p RuntimeMaxSec=150 -- ") {
 		t.Fatalf("client command %q", client)
+	}
+	// a client left running by a timeout loses its session: killed before
+	// and after the drop
+	var order []string
+	fr.mu.Lock()
+	for _, c := range fr.calls {
+		switch {
+		case strings.Contains(c, "KILL USER 'hzq_shop_"):
+			order = append(order, "kill")
+		case strings.Contains(c, "DROP USER IF EXISTS 'hzq_shop_"):
+			order = append(order, "drop")
+		}
+	}
+	fr.mu.Unlock()
+	if strings.Join(order, ",") != "kill,drop,kill" {
+		t.Fatalf("clean-up of the temporary user: %v", order)
 	}
 	// the option file is gone afterwards
 	if ents, _ := os.ReadDir(filepath.Join(root, "var/lib/hostzit/tmp/shop")); len(ents) != 0 {
@@ -588,7 +605,7 @@ func TestDBImportTempUser(t *testing.T) {
 	if fr.has("shop_hzimp") || fr.has("CREATE USER IF NOT EXISTS") {
 		t.Fatalf("fixed or reused user: %v", fr.calls)
 	}
-	if !fr.has("CREATE USER 'hzq_shop_") || !fr.has("DROP USER IF EXISTS 'hzq_shop_") || !fr.has("-- /usr/bin/mariadb --defaults-extra-file=/tmp/.hzq-") {
+	if !fr.has("CREATE USER 'hzq_shop_") || !fr.has("DROP USER IF EXISTS 'hzq_shop_") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || !fr.has("KILL USER 'hzq_shop_") {
 		t.Fatalf("calls %v", fr.calls)
 	}
 }

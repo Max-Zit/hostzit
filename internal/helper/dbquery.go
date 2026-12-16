@@ -82,7 +82,9 @@ func (h *Helper) dbQuery(ctx context.Context, a dbQueryArgs) (any, error) {
 	in := fmt.Sprintf("SET SESSION max_statement_time=%d; SET SESSION sql_select_limit=%d;\n%s\n", queryTimeLimit, queryRowLimit+1, a.SQL)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	out, runErr := h.inCage(ctx, a.Account, []byte(in), dbQueryArgv(cnf, a.DB)...)
+	// the deadline ends only systemd-run; RuntimeMaxSec ends the caged
+	// client too, and cleanup kills the user's connections
+	out, runErr := h.inCageProps(ctx, a.Account, []byte(in), []string{"-p", "RuntimeMaxSec=150"}, dbQueryArgv(cnf, a.DB)...)
 	if len(out) > queryOutLimit {
 		out = out[:queryOutLimit]
 	}
@@ -103,10 +105,11 @@ func (h *Helper) dbQuery(ctx context.Context, a dbQueryArgs) (any, error) {
 // dbQueryArgv is the client command in the cage; cnf is the option file's
 // name in the account's /tmp.
 func dbQueryArgv(cnf, db string) []string {
-	// --defaults-extra-file must come first; --sandbox makes the client
-	// refuse \!, system, tee, source and the other commands that reach the
-	// file system or a shell
-	args := []string{"/usr/bin/mariadb", "--defaults-extra-file=/tmp/" + cnf, "--sandbox", "--xml", "--max-allowed-packet=64M"}
+	// --defaults-file must come first and is the only option file read: the
+	// account's ~/.my.cnf must not set another user, a pager or a socket;
+	// --sandbox makes the client refuse \!, system, tee, source and the
+	// other commands that reach the file system or a shell
+	args := []string{"/usr/bin/mariadb", "--defaults-file=/tmp/" + cnf, "--sandbox", "--xml", "--max-allowed-packet=64M"}
 	if db != "" {
 		args = append(args, "--database="+db)
 	}
@@ -140,7 +143,7 @@ func (h *Helper) tempDBUser(ctx context.Context, account string, uid int, dbs []
 	}
 	cleanup = func() {
 		_ = os.Remove(full)
-		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
+		dropTempDBUser(h, user)
 	}
 	return user, cnf, cleanup, nil
 }
@@ -281,4 +284,17 @@ func init() {
 		h.ops["db.query"] = op{handle(h.dbQuery), false}
 		h.ops["db.export"] = op{handle(h.dbExport), false}
 	})
+}
+
+// dropTempDBUser ends a one-request user: DROP USER keeps its open
+// sessions, so a client still running (its request timed out) is killed
+// too: before the drop and once more after it, for a session that logged
+// in between.
+func dropTempDBUser(h *Helper, user string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	kill := "KILL USER '" + user + "'@'localhost'"
+	_, _ = h.sql(ctx, kill)
+	_, _ = h.sql(ctx, "DROP USER IF EXISTS '"+user+"'@'localhost'")
+	_, _ = h.sql(ctx, kill)
 }
