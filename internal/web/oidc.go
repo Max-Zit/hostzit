@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -176,15 +177,21 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	_ = idt.Claims(&claims)
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
 	verified := claims.Verified != nil && *claims.Verified
-	if email != "" && !verified {
-		verified = claims.EDOV == true || claims.EDOV == "true" || claims.EDOV == "1"
+	if entraIssuer(idt.Issuer) {
+		// Microsoft Entra ID sends no email_verified: an address is taken
+		// when xms_edov says the domain owner verified it, else the UPN
+		// (preferred_username), whose domain the tenant has verified; the
+		// verifier pins the tenant through the issuer
+		if email != "" && !verified {
+			verified = claims.EDOV == true || claims.EDOV == "true" || claims.EDOV == "1"
+		}
+		if upn := strings.ToLower(strings.TrimSpace(claims.UPN)); (email == "" || !verified) && strings.Contains(upn, "@") {
+			email, verified = upn, true
+		}
 	}
-	if email == "" && strings.Contains(claims.UPN, "@") {
-		email = strings.ToLower(claims.UPN)
-	}
-	// Only a verified address: with a provider where users edit their own
-	// address, anyone could otherwise type an administrator's address and
-	// sign in as that administrator.
+	// Other providers: only an address marked verified. Where users edit
+	// their own address, anyone could otherwise type an administrator's
+	// address and sign in as that administrator.
 	if email == "" || !verified {
 		fail("the provider sent no verified e-mail address")
 		return
@@ -264,4 +271,16 @@ func orDefault(s, def string) string {
 		return def
 	}
 	return s
+}
+
+// entraHosts are the issuers of Microsoft Entra ID (v2.0 and v1 tokens).
+var entraHosts = []string{"login.microsoftonline.com", "sts.windows.net"}
+
+// entraIssuer: the identity token comes from Microsoft Entra ID (a
+// variable for the tests, whose provider is on 127.0.0.1).
+var entraIssuer = isEntraIssuer
+
+func isEntraIssuer(iss string) bool {
+	u, err := url.Parse(iss)
+	return err == nil && u.Scheme == "https" && slices.Contains(entraHosts, strings.ToLower(u.Hostname()))
 }

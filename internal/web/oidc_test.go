@@ -95,20 +95,43 @@ func TestCompanySignIn(t *testing.T) {
 	if !strings.HasPrefix(loc, "/login") {
 		t.Fatal("an unknown address signed in")
 	}
-	// only a verified address: not false, not missing (Entra ID: xms_edov)
-	for _, x := range []map[string]any{{"email_verified": false}, {"email_verified": nil}, {"email_verified": nil, "xms_edov": false}} {
+	// only a verified address: not false, not missing; with other providers
+	// than Entra ID neither xms_edov nor preferred_username counts
+	setExtra := func(x map[string]any) {
 		f.mu.Lock()
 		f.extra = x
 		f.mu.Unlock()
+	}
+	for _, x := range []map[string]any{{"email_verified": false}, {"email_verified": nil}, {"email_verified": nil, "xms_edov": true},
+		{"email": nil, "preferred_username": "boss@corp.test"}, {"email_verified": false, "preferred_username": "boss@corp.test"}} {
+		setExtra(x)
 		if _, loc := signIn("boss@corp.test"); !strings.HasPrefix(loc, "/login") {
 			t.Fatalf("unverified address signed in: %v", x)
 		}
 	}
-	f.mu.Lock()
-	f.extra = map[string]any{"email_verified": nil, "xms_edov": true}
-	f.mu.Unlock()
-	if _, loc := signIn("boss@corp.test"); loc != "/" {
-		t.Fatalf("Entra ID address with xms_edov: %q", loc)
+	// Microsoft Entra ID: xms_edov, or the UPN (preferred_username)
+	entraIssuer = func(string) bool { return true }
+	t.Cleanup(func() { entraIssuer = isEntraIssuer })
+	for _, x := range []map[string]any{{"email_verified": nil, "xms_edov": true}, {"email": nil, "email_verified": nil, "preferred_username": "Boss@corp.test"},
+		{"email": "other@corp.test", "email_verified": nil, "preferred_username": "boss@corp.test"}} {
+		setExtra(x)
+		if _, loc := signIn("boss@corp.test"); loc != "/" {
+			t.Fatalf("Entra ID sign-in %v: %q", x, loc)
+		}
+	}
+	for _, x := range []map[string]any{{"email_verified": nil, "xms_edov": false}, {"email": nil, "email_verified": nil, "preferred_username": "boss"}} {
+		setExtra(x)
+		if _, loc := signIn("boss@corp.test"); !strings.HasPrefix(loc, "/login") {
+			t.Fatalf("Entra ID without a verified address signed in: %v", x)
+		}
+	}
+	entraIssuer = isEntraIssuer
+	setExtra(nil)
+	for iss, want := range map[string]bool{"https://login.microsoftonline.com/0000/v2.0": true, "https://sts.windows.net/0000/": true,
+		"http://login.microsoftonline.com/x": false, "https://login.microsoftonline.com.evil.test/x": false, "https://accounts.google.com": false} {
+		if isEntraIssuer(iss) != want {
+			t.Errorf("isEntraIssuer(%q) != %v", iss, want)
+		}
 	}
 	// a forged state is refused
 	c2 := e.client(e.admin.URL)
