@@ -651,6 +651,9 @@ func TestFourEyes(t *testing.T) {
 	a := e.setupAdmin()
 	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
 	a.ok("/settings/security", url.Values{"session_hours": {"8"}, "idle_minutes": {"30"}, "max_attempts": {"5"}, "window_minutes": {"15"}, "block_minutes": {"30"}, "four_eyes": {"on"}})
+	if p := a.page("/audit"); !strings.Contains(p, "four-eyes off → on") || !strings.Contains(p, "domain check on → off") {
+		t.Fatal("security switches not in the audit log")
+	}
 	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"1"}, "max_dbs": {"1"}, "max_zones": {"1"}, "disk_mb": {"100"}, "inodes": {"0"},
 		"cpu_percent": {"0"}, "memory_mb": {"0"}, "processes": {"0"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"8"}, "mail_per_hour": {"0"}})
 	a.ok("/customers/new", url.Values{"username": {"victim"}, "package": {"1"}, "password": {"victim password 1"}})

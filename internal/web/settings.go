@@ -63,12 +63,23 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	old := s.security(r.Context())
 	if err := s.store.SetSetting(r.Context(), settingSecurity, x); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "settings.security", "settings", "sessions %dh, idle %dmin; block after %d failures in %dmin for %dmin",
-		x.SessionHours, x.IdleMinutes, x.MaxAttempts, x.WindowMinutes, x.BlockMinutes)
+	// the switches that guard the server say what they were before, so the
+	// log shows who turned a protection off
+	onOff := func(was, is bool) string {
+		m := map[bool]string{false: "off", true: "on"}
+		if was == is {
+			return m[is]
+		}
+		return m[was] + " → " + m[is]
+	}
+	s.audit(r, "settings.security", "settings", "sessions %dh, idle %dmin; block after %d failures in %dmin for %dmin; four-eyes %s, customer 2FA %s, domain check %s",
+		x.SessionHours, x.IdleMinutes, x.MaxAttempts, x.WindowMinutes, x.BlockMinutes,
+		onOff(old.FourEyes, x.FourEyes), onOff(old.Customer2FA, x.Customer2FA), onOff(old.DomainCheck, x.DomainCheck))
 	// fail2ban (SSH/SFTP, WordPress) uses the same limits
 	_ = s.applyBrute(r.Context(), actor(r))
 	s.redirect(w, r, "/settings/security", "Saved.")
