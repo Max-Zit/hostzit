@@ -73,20 +73,8 @@ func (h *Helper) setup(ctx context.Context, _ struct{}) (any, error) {
 			return nil, err
 		}
 	}
-	_ = h.Sys.Remove("/etc/nginx/sites-enabled/default") // its default_server would clash
-	// ModSecurity + OWASP CRS, when the packages are installed: sites switch it on one by one.
-	if h.Sys.Exists("/usr/share/modsecurity-crs/rules") && h.Sys.Exists("/etc/modsecurity/crs/crs-setup.conf") {
-		if err := h.writeModSec(); err != nil {
-			return nil, err
-		}
-	} else {
-		_ = h.Sys.Remove(hosting.ModSecConf)
-		_ = h.Sys.Remove(hosting.ModSecDetectConf)
-	}
-	if h.Sys.Exists("/usr/sbin/nginx") {
-		if err := h.nginxApply(ctx, map[string][]byte{"/etc/nginx/conf.d/hostzit.conf": []byte(hosting.NginxBase())}, nil); err != nil {
-			return nil, err
-		}
+	if err := h.setupNginx(ctx); err != nil {
+		return nil, err
 	}
 	if h.Sys.Exists("/usr/sbin/sshd") {
 		if err := h.Sys.WriteFile("/etc/ssh/sshd_config.d/hostzit.conf", []byte(hosting.SSHDConfig()), 0o644, 0, 0); err != nil {
@@ -103,6 +91,30 @@ func (h *Helper) setup(ctx context.Context, _ struct{}) (any, error) {
 		h.dnssecNoNarrow(ctx)
 	}
 	return h.info(ctx, struct{}{})
+}
+
+// setupNginx writes HostZit's part of nginx's configuration under the
+// nginx lock shared with EmailZit.
+func (h *Helper) setupNginx(ctx context.Context) error {
+	unlock, err := h.lockNginx()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_ = h.Sys.Remove("/etc/nginx/sites-enabled/default") // its default_server would clash
+	// ModSecurity + OWASP CRS, when the packages are installed: sites switch it on one by one.
+	if h.Sys.Exists("/usr/share/modsecurity-crs/rules") && h.Sys.Exists("/etc/modsecurity/crs/crs-setup.conf") {
+		if err := h.writeModSec(); err != nil {
+			return err
+		}
+	} else {
+		_ = h.Sys.Remove(hosting.ModSecConf)
+		_ = h.Sys.Remove(hosting.ModSecDetectConf)
+	}
+	if h.Sys.Exists("/usr/sbin/nginx") {
+		return h.nginxApplyLocked(ctx, map[string][]byte{"/etc/nginx/conf.d/hostzit.conf": []byte(hosting.NginxBase())}, nil)
+	}
+	return nil
 }
 
 // Info describes the server for the admin panel.
@@ -247,6 +259,13 @@ func (h *Helper) service(ctx context.Context, a serviceArgs) (any, error) {
 		return nil, userErr("unknown action")
 	}
 	if a.Name == "nginx" {
+		// under the shared lock: EmailZit may be between writing its part
+		// and its own test
+		unlock, err := h.lockNginx()
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 		if _, err := h.Sys.Run(ctx, nil, "nginx", "-t", "-q"); err != nil {
 			return nil, err
 		}

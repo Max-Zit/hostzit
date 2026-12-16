@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "元の場所へ（現在のファイルを上書き）",
   "Invalid administrator name.": "管理者名が無効です。",
   "Invalid name.": "名前が無効です。",
+  "Invalid SFTP server or user.": "SFTP サーバーまたはユーザーが無効です。",
   "Isolation and security": "分離とセキュリティ",
   "Issuer": "発行者",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "DB-IP からダウンロードされます（約 9 MB、無料、毎月更新）。",

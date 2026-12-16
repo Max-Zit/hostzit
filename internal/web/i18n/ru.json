@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "На своё место (перезаписывает текущие файлы)",
   "Invalid administrator name.": "Недопустимое имя администратора.",
   "Invalid name.": "Недопустимое имя.",
+  "Invalid SFTP server or user.": "Недопустимый SFTP-сервер или пользователь.",
   "Isolation and security": "Изоляция и безопасность",
   "Issuer": "Издатель",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "Загружается с DB-IP (около 9 МБ, бесплатно, обновляется каждый месяц).",

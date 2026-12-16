@@ -55,6 +55,13 @@ func (h *Helper) updateInstall(ctx context.Context, a updateArgs) (any, error) {
 	if !validSource(a.Source) || a.Version == "" || !update.SafeName(a.Version) {
 		return nil, userErr("invalid update request")
 	}
+	// The installed version comes from dpkg, not from the panel: a panel
+	// that is taken over could otherwise send a made-up "current" version
+	// and install an old signed release with known holes.
+	downgrade, err := h.updateAllowed(ctx, a.Version)
+	if err != nil {
+		return nil, err
+	}
 	src := a.Source
 	if src == "" {
 		src = update.DefaultSource
@@ -64,8 +71,10 @@ func (h *Helper) updateInstall(ctx context.Context, a updateArgs) (any, error) {
 	if err != nil {
 		return nil, userErr("the release could not be verified: " + err.Error())
 	}
-	if a.Current != "" && !update.Newer(m.Version, a.Current) && !strings.Contains(a.Current, "dev") {
-		return nil, userErr("this version is not newer than the installed one")
+	if m.Version != a.Version {
+		if _, err := h.updateAllowed(ctx, m.Version); err != nil {
+			return nil, err
+		}
 	}
 	f := m.Find("server", "deb", "linux-"+runtime.GOARCH)
 	if f == nil {
@@ -92,11 +101,30 @@ func (h *Helper) updateInstall(ctx context.Context, a updateArgs) (any, error) {
 	// dpkg runs in a unit of its own: the package restarts the helper and the
 	// panel, which must not stop the installation itself
 	unit := "hostzit-update-" + strings.ReplaceAll(m.Version, ".", "-")
-	if out, err := h.Sys.Run(ctx, nil, "systemd-run", updateCommand(unit, pkg)...); err != nil {
+	if out, err := h.Sys.Run(ctx, nil, "systemd-run", updateCommand(unit, pkg, downgrade)...); err != nil {
 		return nil, fmt.Errorf("install: %v %s", err, tail(string(out), 400))
 	}
 	h.logf("update to %s started (%s)", m.Version, unit)
 	return map[string]string{"version": m.Version, "started": "yes"}, nil
+}
+
+// updateAllowed checks a release against the installed package (dpkg):
+// only newer releases, except on a development build (a version with
+// "dev", made by packaging/qa), which may go to any release; downgrade
+// reports that case.
+func (h *Helper) updateAllowed(ctx context.Context, version string) (downgrade bool, err error) {
+	out, err := h.Sys.Run(ctx, nil, "dpkg-query", "-W", "-f=${Version}", "hostzit")
+	cur := strings.TrimSpace(string(out))
+	if err != nil || cur == "" {
+		return false, userErr("the installed version of HostZit could not be read")
+	}
+	if strings.Contains(cur, "dev") {
+		return true, nil
+	}
+	if !update.Newer(version, cur) {
+		return false, userErr("this version is not newer than the installed one (" + cur + ")")
+	}
+	return false, nil
 }
 
 // updateCommand is the systemd-run command line of a panel update. apt-get
@@ -105,14 +133,18 @@ func (h *Helper) updateInstall(ctx context.Context, a updateArgs) (any, error) {
 // plain dpkg gave up at once ("dpkg frontend lock was locked"). The
 // configuration files the administrator changed are kept: without
 // --force-confold dpkg asks, gets no answer and leaves the package
-// unpacked but not set up. Downgrades are allowed for development builds
-// only (updateInstall refuses older releases otherwise).
-func updateCommand(unit, pkg string) []string {
-	return []string{"--unit=" + unit, "--collect", "--on-active=2", "--setenv=DEBIAN_FRONTEND=noninteractive",
-		"apt-get", "-y", "-q", "--allow-downgrades",
-		"-o", "DPkg::Lock::Timeout=1800",
+// unpacked but not set up. --allow-downgrades only when the helper found a
+// development build installed (updateAllowed); otherwise apt refuses an
+// older package too.
+func updateCommand(unit, pkg string, downgrade bool) []string {
+	args := []string{"--unit=" + unit, "--collect", "--on-active=2", "--setenv=DEBIAN_FRONTEND=noninteractive",
+		"apt-get", "-y", "-q"}
+	if downgrade {
+		args = append(args, "--allow-downgrades")
+	}
+	return append(args, "-o", "DPkg::Lock::Timeout=1800",
 		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
-		"install", pkg}
+		"install", pkg)
 }
 
 // updateState reports whether the installed package is completely set up

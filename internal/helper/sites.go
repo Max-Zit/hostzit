@@ -7,6 +7,8 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +17,21 @@ import (
 )
 
 // nginxApply writes files, tests the whole configuration and reloads. When
-// the test fails every file is put back as it was, so a broken site never
-// takes the server down.
+// the test or the reload fails every file is put back as it was, so a
+// broken site never takes the server down and the files on disk stay the
+// configuration nginx runs. All of it happens under the nginx lock shared
+// with EmailZit.
 func (h *Helper) nginxApply(ctx context.Context, files map[string][]byte, remove []string) error {
+	unlock, err := h.lockNginx()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return h.nginxApplyLocked(ctx, files, remove)
+}
+
+// nginxApplyLocked is nginxApply for a caller that holds the nginx lock.
+func (h *Helper) nginxApplyLocked(ctx context.Context, files map[string][]byte, remove []string) error {
 	type old struct {
 		data   []byte
 		exists bool
@@ -31,17 +45,21 @@ func (h *Helper) nginxApply(ctx context.Context, files map[string][]byte, remove
 		b, err := h.Sys.ReadFile(p)
 		saved[p] = old{b, err == nil}
 	}
+	write := func(p string, b []byte) error {
+		mode, gid := h.nginxFileMode(p)
+		return h.Sys.WriteFile(p, b, mode, 0, gid)
+	}
 	restore := func() {
 		for p, o := range saved {
 			if o.exists {
-				_ = h.Sys.WriteFile(p, o.data, 0o644, 0, 0)
+				_ = write(p, o.data)
 			} else {
 				_ = h.Sys.Remove(p)
 			}
 		}
 	}
 	for _, p := range hosting.SortedNames(bytesKeys(files)) {
-		if err := h.Sys.WriteFile(p, files[p], 0o644, 0, 0); err != nil {
+		if err := write(p, files[p]); err != nil {
 			restore()
 			return err
 		}
@@ -53,7 +71,26 @@ func (h *Helper) nginxApply(ctx context.Context, files map[string][]byte, remove
 		restore()
 		return fmt.Errorf("the web server refused the new configuration (nothing was changed): %v %s", err, bytes.TrimSpace(out))
 	}
-	return h.systemctl(ctx, "reload", "nginx")
+	// a failed reload leaves a running nginx on the old configuration: the
+	// files go back too, or the next change would carry this one along
+	// unnoticed (a stopped nginx starts with the new files: they stay)
+	if err := h.systemctl(ctx, "reload", "nginx"); err != nil {
+		if _, aerr := h.Sys.Run(ctx, nil, "systemctl", "is-active", "--quiet", "nginx"); aerr != nil {
+			return err
+		}
+		restore()
+		return fmt.Errorf("the web server could not load the new configuration (nothing was changed): %v", err)
+	}
+	return nil
+}
+
+// nginxFileMode: the password files of protected folders are readable only
+// by nginx's group (also when they are put back); the rest is 0644.
+func (h *Helper) nginxFileMode(p string) (os.FileMode, int) {
+	if strings.HasPrefix(p, hosting.NginxAuthDir+"/") {
+		return 0o640, h.nginxGID()
+	}
+	return 0o644, 0
 }
 
 func bytesKeys(m map[string][]byte) map[string]string {
@@ -126,24 +163,20 @@ func (h *Helper) siteApply(ctx context.Context, a siteApplyArgs) (any, error) {
 	} else {
 		remove = append(remove, zonePath)
 	}
-	// password files of protected folders (only nginx may read them)
+	// password files of protected folders (only nginx may read them); they
+	// go with the configuration, so a refused change puts them back too
 	if err := h.Sys.Mkdir(hosting.NginxAuthDir, 0o750, 0, h.nginxGID()); err != nil {
 		return nil, err
 	}
 	prefix := strconv.FormatInt(s.ID, 10) + "-"
-	keep := map[string]bool{}
 	for i, p := range s.Protected {
-		f := hosting.HtpasswdPath(s.ID, i)
-		keep[f] = true
-		if err := h.Sys.WriteFile(f, []byte(hosting.Htpasswd(p)), 0o640, 0, h.nginxGID()); err != nil {
-			return nil, err
-		}
+		files[hosting.HtpasswdPath(s.ID, i)] = []byte(hosting.Htpasswd(p))
 	}
 	if ents, err := h.Sys.ReadDir(hosting.NginxAuthDir); err == nil {
 		for _, e := range ents {
 			f := hosting.NginxAuthDir + "/" + e.Name()
-			if strings.HasPrefix(e.Name(), prefix) && !keep[f] {
-				_ = h.Sys.Remove(f)
+			if _, keep := files[f]; strings.HasPrefix(e.Name(), prefix) && !keep {
+				remove = append(remove, f)
 			}
 		}
 	}
@@ -283,6 +316,13 @@ func (h *Helper) certInstall(_ context.Context, a certArgs) (any, error) {
 	if err := h.Sys.Mkdir(cert, 0o700, 0, 0); err != nil {
 		return nil, err
 	}
+	// key and chain change one after the other: under the nginx lock, so
+	// EmailZit's nginx -t never sees a key that does not match its chain
+	unlock, err := h.lockNginx()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := h.Sys.WriteFile(cert+"/privkey.pem", []byte(a.Key), 0o600, 0, 0); err != nil {
 		return nil, err
 	}
@@ -311,4 +351,25 @@ func (h *Helper) nginxGID() int {
 		return id
 	}
 	return 33
+}
+
+// nginxSharedLock: HostZit and EmailZit write their parts of nginx's
+// configuration on the same server; each takes this lock (flock, the same
+// file and pattern as EmailZit's mail helper) around writing, nginx -t
+// and the reload, so the two never test or reload half of each other's
+// change.
+const nginxSharedLock = "/run/zit-nginx.lock"
+
+// lockNginx takes the shared nginx lock. It is not reentrant: a caller
+// that holds it uses nginxApplyLocked.
+func (h *Helper) lockNginx() (func(), error) {
+	p := h.realPath(nginxSharedLock)
+	if o, ok := h.Sys.(*OS); ok && o.Root != "" {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755) // #nosec G301 -- tests: /run of the temporary root
+	}
+	unlock, err := lockFile(p)
+	if err != nil {
+		return nil, fmt.Errorf("nginx lock: %w", err)
+	}
+	return unlock, nil
 }

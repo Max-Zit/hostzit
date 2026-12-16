@@ -94,8 +94,11 @@ type redisArgs struct {
 	Account string `json:"account"`
 }
 
+// redisCLI talks to the account's Redis as the account inside its cage:
+// the socket folder belongs to the account, and root's redis-cli would
+// follow a link there to the Redis of another account (FLUSHALL, INFO).
 func (h *Helper) redisCLI(ctx context.Context, account string, args ...string) ([]byte, error) {
-	return h.Sys.Run(ctx, nil, "redis-cli", append([]string{"-s", hosting.RedisSocketHost(account)}, args...)...)
+	return h.inCage(ctx, account, nil, append([]string{"/usr/bin/redis-cli", "-s", hosting.RedisSocket}, args...)...)
 }
 
 func (h *Helper) redisInfo(ctx context.Context, a redisArgs) (any, error) {

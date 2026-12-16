@@ -40,6 +40,10 @@ const SpoolRoot = "/var/spool/hostzit"
 // MaxMessage is the largest message a website may send.
 const MaxMessage = 10 << 20
 
+// maxEnvelope is the largest envelope (.json) the helper reads from a
+// spool; sendmail writes a few hundred bytes.
+const maxEnvelope = 1 << 20
+
 // queued is the envelope stored next to a message.
 type queued struct {
 	Account string    `json:"account,omitempty"`
@@ -202,7 +206,7 @@ func (h *Helper) mailQueue(_ context.Context, a mailQueueArgs) (any, error) {
 		if !strings.HasSuffix(n, ".json") || strings.HasPrefix(n, ".") {
 			continue
 		}
-		b, err := h.Sys.ReadFile(dir + "/" + n)
+		b, err := h.Sys.ReadAccountFile(dir+"/"+n, maxEnvelope)
 		if err != nil {
 			continue
 		}
@@ -312,8 +316,15 @@ func (m *mailer) round(ctx context.Context) {
 
 func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, id string) {
 	envFile, emlFile := dir+"/"+id+".json", dir+"/"+id+".eml"
-	b, err := m.h.Sys.ReadFile(envFile)
+	b, err := m.h.Sys.ReadAccountFile(envFile, maxEnvelope)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			// a link, a FIFO, a file of someone else: never sent, removed
+			// (Remove takes the link itself, not what it points to)
+			m.h.logf("mail from %s refused: %v", account, err)
+			_ = m.h.Sys.Remove(envFile)
+			_ = m.h.Sys.Remove(emlFile)
+		}
 		return
 	}
 	var q queued
@@ -324,8 +335,12 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 	if !q.NextTry.IsZero() && time.Now().Before(q.NextTry) {
 		return
 	}
-	msg, err := m.h.Sys.ReadFile(emlFile)
+	msg, err := m.h.Sys.ReadAccountFile(emlFile, MaxMessage)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			m.h.logf("mail from %s refused: %v", account, err)
+			_ = m.h.Sys.Remove(emlFile)
+		}
 		_ = m.h.Sys.Remove(envFile)
 		return
 	}
@@ -340,7 +355,7 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 				q.NextTry = time.Now().Add(5 * time.Minute)
 				q.LastErr = "waiting for the relay of the account's EmailZit"
 				nb, _ := json.Marshal(q)
-				_ = m.h.Sys.WriteFile(envFile, nb, 0o600, 0, 0)
+				m.h.rewriteEnvelope(dir, envFile, nb)
 				m.h.logf("mail from %s waits: no relay for EmailZit link %s", account, ma.Relay)
 				return
 			}
@@ -378,7 +393,7 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 				q.NextTry = time.Now().Add(time.Minute)
 				q.LastErr = "waiting for the domains of the account from the panel"
 				nb, _ := json.Marshal(q)
-				_ = m.h.Sys.WriteFile(envFile, nb, 0o600, 0, 0)
+				m.h.rewriteEnvelope(dir, envFile, nb)
 				return
 			}
 		}
@@ -441,7 +456,7 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 		return
 	}
 	nb, _ := json.Marshal(q)
-	_ = m.h.Sys.WriteFile(envFile, nb, 0o600, 0, 0)
+	m.h.rewriteEnvelope(dir, envFile, nb)
 }
 
 // wholeResult: a relay takes or refuses the message for all recipients.
@@ -580,4 +595,17 @@ func sendVia(ctx context.Context, relay RelayConfig, account, from string, q que
 		return err
 	}
 	return c.Quit()
+}
+
+// rewriteEnvelope saves an envelope the mailer changed (next try, last
+// error) as a file of the spool folder's owner: ReadAccountFile reads only
+// files of the account, so a root-owned envelope would be refused.
+func (h *Helper) rewriteEnvelope(dir, envFile string, b []byte) {
+	uid := 0
+	if st, err := os.Lstat(h.realPath(dir)); err == nil && st.IsDir() {
+		if id, ok := fileOwner(st); ok {
+			uid = id
+		}
+	}
+	_ = h.Sys.WriteFile(envFile, b, 0o600, uid, uid)
 }

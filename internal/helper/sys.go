@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,10 @@ type System interface {
 	// WriteFile replaces a file atomically (only below writablePrefixes).
 	WriteFile(path string, data []byte, mode os.FileMode, uid, gid int) error
 	ReadFile(path string) ([]byte, error)
+	// ReadAccountFile reads a file in a folder an account writes to (its
+	// mail spool): only a regular file of the folder's owner, never through
+	// a link, at most max bytes.
+	ReadAccountFile(path string, max int64) ([]byte, error)
 	Remove(path string) error
 	RemoveAll(path string) error
 	// Mkdir creates a directory (and missing parents, root-owned) and sets
@@ -121,6 +126,52 @@ func (o *OS) WriteFile(path string, data []byte, mode os.FileMode, uid, gid int)
 }
 
 func (o *OS) ReadFile(path string) ([]byte, error) { return os.ReadFile(o.p(path)) } // #nosec G304 -- fixed paths of the helper
+
+// ReadAccountFile: the helper reads as root what an account left in its
+// spool. A link there (X.eml → /etc/shadow) would mail out a root-only
+// file, a hard link to a root file the same, and a FIFO or /dev/zero would
+// hang the helper or fill its memory. So the file is opened without
+// following a link and without waiting, and must be a regular file of the
+// folder's owner (the account) and not larger than max.
+func (o *OS) ReadAccountFile(path string, max int64) ([]byte, error) {
+	full := o.p(path)
+	dir, err := os.Lstat(filepath.Dir(full))
+	if err != nil {
+		return nil, err
+	}
+	if !dir.IsDir() {
+		return nil, fmt.Errorf("%s: the folder is not a directory", path)
+	}
+	f, err := os.OpenFile(full, os.O_RDONLY|noFollowFile|noBlockFile, 0) // #nosec G304 -- checked below: regular file of the folder's owner
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	if st.Size() > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
+	}
+	if owner, ok := fileOwner(st); ok {
+		dirOwner, _ := fileOwner(dir)
+		if owner != dirOwner || (o.Root == "" && owner == 0) {
+			return nil, fmt.Errorf("%s does not belong to the owner of its folder", path)
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
+	}
+	return b, nil
+}
 
 func (o *OS) Remove(path string) error {
 	err := os.Remove(o.p(path))

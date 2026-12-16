@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "Op de oude plek (overschrijft de huidige bestanden)",
   "Invalid administrator name.": "Ongeldige beheerdersnaam.",
   "Invalid name.": "Ongeldige naam.",
+  "Invalid SFTP server or user.": "Ongeldige SFTP-server of gebruiker.",
   "Isolation and security": "Isolatie en beveiliging",
   "Issuer": "Uitgever",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "Hij wordt gedownload van DB-IP (ongeveer 9 MB, gratis, elke maand bijgewerkt).",

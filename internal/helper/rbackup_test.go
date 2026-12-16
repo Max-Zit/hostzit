@@ -63,3 +63,23 @@ func TestRestorePointPreparesRestic(t *testing.T) {
 		t.Fatalf("restic not installed before use (apt %d, first restic %d): %v", apt, first, fr.calls)
 	}
 }
+
+// restic splits sftp.command like a shell: a user or server starting with
+// "-" (or holding spaces) became an ssh option such as ProxyCommand.
+func TestSFTPTargetChecked(t *testing.T) {
+	for _, ok := range [][2]string{{"backup", "nas.example.com"}, {"u_1.x-y", "192.0.2.7"}, {"b", "2001:db8::1"}, {"backup", "nas"}} {
+		if err := ValidSFTPTarget(ok[0], ok[1]); err != nil {
+			t.Errorf("%v refused: %v", ok, err)
+		}
+	}
+	for _, bad := range [][2]string{{"-oProxyCommand=touch /x", "nas"}, {"backup", "-oProxyCommand=sh"}, {"a b", "nas"}, {"backup", "nas -oX=y"},
+		{"backup", "-nas"}, {"backup", "fe80::1%eth0"}, {"", "nas"}, {"backup", ""}, {"backup", "nas;id"}, {"u@x", "nas"}} {
+		if ValidSFTPTarget(bad[0], bad[1]) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+		h, _, _, _ := newTest(t)
+		if _, err := h.resticCmd(RemoteDest{Type: "sftp", User: bad[0], Host: bad[1], Key: "k"}); err == nil {
+			t.Errorf("restic command built for %q", bad)
+		}
+	}
+}

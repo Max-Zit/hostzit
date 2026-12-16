@@ -22,6 +22,11 @@ import (
 // own databases (ALL on each of them, no global rights such as FILE, no
 // GRANT, no new databases) and is dropped afterwards. So even SQL typed by
 // the customer cannot reach other accounts' data or the server.
+//
+// The SQL is the input of the mariadb client, which also knows client
+// commands (\! and system run a shell, tee and source open files). The
+// client therefore runs as the account inside its cage, never as root, and
+// with --sandbox, which refuses those commands.
 
 type dbQueryArgs struct {
 	Account string `json:"account"`
@@ -65,19 +70,19 @@ func (h *Helper) dbQuery(ctx context.Context, a dbQueryArgs) (any, error) {
 	if strings.TrimSpace(a.SQL) == "" || len(a.SQL) > 1<<20 {
 		return nil, userErr("enter SQL (at most 1 MB)")
 	}
-	user, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, a.DBs)
+	uid, ok := h.lookupID(ctx, "passwd", a.Account)
+	if !ok {
+		return nil, userErr("no such account")
+	}
+	user, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, uid, a.DBs)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
-	args := []string{"--defaults-extra-file=" + cnf, "--xml", "--max-allowed-packet=64M"}
-	if a.DB != "" {
-		args = append(args, "--database="+a.DB)
-	}
 	in := fmt.Sprintf("SET SESSION max_statement_time=%d; SET SESSION sql_select_limit=%d;\n%s\n", queryTimeLimit, queryRowLimit+1, a.SQL)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	out, runErr := h.Sys.Run(ctx, []byte(in), "mariadb", args...)
+	out, runErr := h.inCage(ctx, a.Account, []byte(in), dbQueryArgv(cnf, a.DB)...)
 	if len(out) > queryOutLimit {
 		out = out[:queryOutLimit]
 	}
@@ -95,8 +100,24 @@ func (h *Helper) dbQuery(ctx context.Context, a dbQueryArgs) (any, error) {
 	return res, nil
 }
 
-// tempDBUser makes the one-request MariaDB user and its option file.
-func (h *Helper) tempDBUser(ctx context.Context, account string, dbs []string) (user, cnf string, cleanup func(), err error) {
+// dbQueryArgv is the client command in the cage; cnf is the option file's
+// name in the account's /tmp.
+func dbQueryArgv(cnf, db string) []string {
+	// --defaults-extra-file must come first; --sandbox makes the client
+	// refuse \!, system, tee, source and the other commands that reach the
+	// file system or a shell
+	args := []string{"/usr/bin/mariadb", "--defaults-extra-file=/tmp/" + cnf, "--sandbox", "--xml", "--max-allowed-packet=64M"}
+	if db != "" {
+		args = append(args, "--database="+db)
+	}
+	return args
+}
+
+// tempDBUser makes the one-request MariaDB user and its option file. The
+// file is created in the account's private tmp, because the client reads
+// it in the cage as the account: a new file (never through a link), 0600,
+// owned by the account. cnf is its name there.
+func (h *Helper) tempDBUser(ctx context.Context, account string, uid int, dbs []string) (user, cnf string, cleanup func(), err error) {
 	b := make([]byte, 21)
 	if _, err := rand.Read(b); err != nil {
 		return "", "", nil, err
@@ -111,17 +132,44 @@ func (h *Helper) tempDBUser(ctx context.Context, account string, dbs []string) (
 		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
 		return "", "", nil, err
 	}
-	cnf = "/var/lib/hostzit/private/" + user + ".cnf"
-	_ = h.Sys.Mkdir("/var/lib/hostzit/private", 0o700, 0, 0)
-	if err := h.Sys.WriteFile(cnf, []byte("[client]\nuser="+user+"\npassword="+pw+"\n"), 0o600, 0, 0); err != nil {
+	cnf = randomName(".hzq-", ".cnf")
+	full := h.realPath(hosting.TmpDir(account) + "/" + cnf)
+	if err := h.writeAccountTmp(full, uid, []byte("[client]\nuser="+user+"\npassword="+pw+"\nsocket=/run/mysqld/mysqld.sock\n")); err != nil {
 		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
 		return "", "", nil, err
 	}
 	cleanup = func() {
-		_ = h.Sys.Remove(cnf)
+		_ = os.Remove(full)
 		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
 	}
 	return user, cnf, cleanup, nil
+}
+
+// writeAccountTmp creates a new file in an account's private tmp with
+// rootCreate (O_EXCL, no links, owned by the account). Tests (a temporary
+// root, no root rights) only create it.
+func (h *Helper) writeAccountTmp(full string, uid int, data []byte) error {
+	var f *os.File
+	var err error
+	if o, ok := h.Sys.(*OS); ok && o.Root != "" {
+		_ = os.MkdirAll(filepath.Dir(full), 0o700)
+		f, err = os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollowFile, 0o600) // #nosec G304 -- random name in the test root
+	} else {
+		f, err = rootCreate(full, uid)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(full)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(full)
+		return err
+	}
+	return nil
 }
 
 // parseResultSets reads the --xml output of the MariaDB client.

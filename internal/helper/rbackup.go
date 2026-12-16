@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/max-zit/hostzit/internal/hosting"
@@ -40,6 +42,31 @@ const (
 
 var snapIDRE = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
+// rbackupInitMu serialises rbackupInit (restic.pass is made only once).
+var rbackupInitMu sync.Mutex
+
+var (
+	sftpUserRE = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
+	sftpHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+)
+
+// ValidSFTPTarget checks the user and server of SFTP backups. restic
+// splits sftp.command like a shell and ssh reads a word starting with "-"
+// as an option, so a user or server such as "-oProxyCommand=…" would run
+// a command as root: only plain user names, host names and IP addresses.
+func ValidSFTPTarget(user, host string) error {
+	if !sftpUserRE.MatchString(user) {
+		return userErr("invalid SFTP user (letters, digits, . _ -)")
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() == "" {
+		return nil
+	}
+	if len(host) > 253 || !sftpHostRE.MatchString(host) {
+		return userErr("invalid SFTP server (a host name or an IP address)")
+	}
+	return nil
+}
+
 // resticArgs builds the command (env, repository, password) for a
 // destination; extra are restic's own arguments.
 func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
@@ -57,6 +84,9 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 	case "sftp":
 		if d.Host == "" || d.User == "" {
 			return nil, userErr("enter the SFTP server and user")
+		}
+		if err := ValidSFTPTarget(d.User, d.Host); err != nil {
+			return nil, err
 		}
 		if d.Key == "" {
 			return nil, userErr("backups over SFTP need the key of this server (add it on the backup server)")
@@ -128,6 +158,12 @@ type rbDestArgs struct {
 // rbackupInit prepares restic (package, password, SSH key) and creates the
 // repository when it does not exist yet.
 func (h *Helper) rbackupInit(ctx context.Context, a rbDestArgs) (any, error) {
+	// one at a time: rbackup.init runs without the configuration lock (it
+	// waits on the network) and also starts from rbackup.run; two at once
+	// both found no password, and the second overwrote the one the first
+	// had already created the repository with
+	rbackupInitMu.Lock()
+	defer rbackupInitMu.Unlock()
 	if !h.Sys.Exists("/usr/bin/restic") {
 		if out, err := h.apt(ctx, "install", "restic"); err != nil {
 			return nil, userErr("restic could not be installed: " + tail(string(out), 300))

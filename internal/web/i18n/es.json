@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "En su lugar (sobrescribe los archivos actuales)",
   "Invalid administrator name.": "Nombre de administrador no válido.",
   "Invalid name.": "Nombre no válido.",
+  "Invalid SFTP server or user.": "Servidor o usuario SFTP no válido.",
   "Isolation and security": "Aislamiento y seguridad",
   "Issuer": "Emisor",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "Se descarga de DB-IP (unos 9 MB, gratuita, actualizada cada mes).",

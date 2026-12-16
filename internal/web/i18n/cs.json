@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "Na své místo (přepíše současné soubory)",
   "Invalid administrator name.": "Neplatné jméno administrátora.",
   "Invalid name.": "Neplatný název.",
+  "Invalid SFTP server or user.": "Neplatný SFTP server nebo uživatel.",
   "Isolation and security": "Izolace a zabezpečení",
   "Issuer": "Vydavatel",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "Stahuje se z DB-IP (asi 9 MB, zdarma, aktualizována každý měsíc).",
