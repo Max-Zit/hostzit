@@ -103,11 +103,13 @@ func errText(err error) string {
 // or the token owner of the API: that user cannot approve it), writes the
 // audit entry and tells the administrators.
 func (s *Server) requestApproval(r *http.Request, action, target, summary string, params map[string]string) (*store.Approval, error) {
-	u := userFrom(r)
-	if u == nil {
-		return nil, errors.New("no user to ask for the approval")
+	// the user asks (the token owner for the API), so that user cannot
+	// approve it; without one (never on these routes) the API actor
+	by := apiActor(r)
+	if u := userFrom(r); u != nil {
+		by = u.Username
 	}
-	a := &store.Approval{Action: action, Target: target, Summary: summary, Params: params, RequestedBy: u.Username}
+	a := &store.Approval{Action: action, Target: target, Summary: summary, Params: params, RequestedBy: by}
 	if err := s.store.RequestApproval(r.Context(), a); err != nil {
 		return nil, err
 	}
@@ -116,6 +118,6 @@ func (s *Server) requestApproval(r *http.Request, action, target, summary string
 	} else {
 		s.audit(r, "approval.request", target, "%s: %s", action, summary)
 	}
-	s.notify(r.Context(), "approval:"+strconv.FormatInt(a.ID, 10), nil, "HostZit: approval needed", u.Username+" asks for: "+summary+"\n\nApprove or reject it in the admin panel under Approvals.\n")
+	s.notify(r.Context(), "approval:"+strconv.FormatInt(a.ID, 10), nil, "HostZit: approval needed", by+" asks for: "+summary+"\n\nApprove or reject it in the admin panel under Approvals.\n")
 	return a, nil
 }
