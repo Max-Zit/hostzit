@@ -117,7 +117,11 @@ func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
 			apiError(w, http.StatusInternalServerError, "internal", "internal error")
 			return
 		}
-		if !u.IsStaff() || !t.HasScope(scope) || (strings.HasSuffix(scope, ":write") || scope == "sso:create") && !u.CanWrite() {
+		// Every change needs an owner who may still write, whatever the
+		// scope: dns:mail also writes (PUT/DELETE), and a token outlives
+		// its owner's demotion to viewer.
+		writes := r.Method != http.MethodGet && r.Method != http.MethodHead || strings.HasSuffix(scope, ":write") || scope == "sso:create"
+		if !u.IsStaff() || !t.HasScope(scope) || writes && !u.CanWrite() {
 			apiError(w, http.StatusForbidden, "forbidden", "this token may not "+scope)
 			return
 		}

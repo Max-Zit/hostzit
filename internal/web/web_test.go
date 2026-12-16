@@ -768,3 +768,46 @@ func TestNoticeKind(t *testing.T) {
 		}
 	}
 }
+
+// A token keeps its scopes when its owner becomes a viewer, but it may no
+// longer change anything: dns:mail writes too (PUT/DELETE).
+func TestAPITokenOfDemotedOwner(t *testing.T) {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	body := a.ok("/account/tokens", url.Values{"name": {"mail"}, "days": {"30"}, "scope_dns:mail": {"1"}})
+	tok := regexp.MustCompile(`hzt_[A-Za-z0-9_-]+`).FindString(body)
+	if tok == "" {
+		t.Fatal("no token shown")
+	}
+	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
+	call := func(method, path string) int {
+		req, _ := http.NewRequest(method, e.admin.URL+path, strings.NewReader(`{"records":[]}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if st := call("PUT", "/api/v1/dns/zones/nothere.example/owned/emailzit"); st == http.StatusForbidden {
+		t.Fatalf("administrator's token refused: %d", st)
+	}
+	users, _ := e.st.Users(ctx)
+	for _, u := range users {
+		if u.Username == "root1" {
+			if err := e.st.UpdateUser(ctx, u.ID, "", store.RoleViewer, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if st := call("GET", "/api/v1/domains/nothere.example"); st == http.StatusForbidden {
+		t.Fatalf("viewer's token cannot read: %d", st)
+	}
+	for _, m := range [][2]string{{"PUT", "/api/v1/dns/zones/nothere.example/owned/emailzit"}, {"DELETE", "/api/v1/dns/zones/nothere.example/owned/emailzit"}, {"DELETE", "/api/v1/link/emailzit"}} {
+		if st := call(m[0], m[1]); st != http.StatusForbidden {
+			t.Fatalf("viewer's token: %s %s answered %d", m[0], m[1], st)
+		}
+	}
+}
