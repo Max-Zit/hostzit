@@ -87,41 +87,27 @@ func (s *Server) apiHandler() http.Handler {
 // apiAuth checks the token, its scope, its address list and the user.
 func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
-		if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
-			w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(until).Seconds())+1))
-			apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts from this address")
-			return
-		}
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok {
+			ip := clientIP(r)
+			if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
+				w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(until).Seconds())+1))
+				apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts from this address")
+				return
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="HostZit"`)
 			apiError(w, http.StatusUnauthorized, "unauthorized", "send an API token: Authorization: Bearer hzt_…")
 			return
 		}
-		u, t, err := s.store.UserByAPIToken(r.Context(), strings.TrimSpace(tok), ip)
-		if errors.Is(err, store.ErrBadToken) {
-			s.guard.fail(r.Context(), ip, "", "API token")
-			apiError(w, http.StatusUnauthorized, "unauthorized", "invalid API token")
-			return
-		}
-		if errors.Is(err, store.ErrTokenAddress) {
-			// a valid token from the wrong address: not counted as a failed
-			// sign-in, or a server whose second address is missing would
-			// block itself
-			s.log.Warn("API token used from an address it does not allow", "token", t.Name, "ip", ip)
-			apiError(w, http.StatusForbidden, "forbidden_address", "the token may not be used from this address")
-			return
-		}
-		if err != nil {
-			s.log.Error("API sign-in", "err", err)
-			apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		u, t, ok := s.apiTokenUser(w, r, tok)
+		if !ok {
 			return
 		}
 		// Every change needs an owner who may still write, whatever the
 		// scope: dns:mail also writes (PUT/DELETE), and a token outlives
 		// its owner's demotion to viewer.
 		writes := r.Method != http.MethodGet && r.Method != http.MethodHead || strings.HasSuffix(scope, ":write") || scope == "sso:create"
-		if !u.IsStaff() || !t.HasScope(scope) || writes && !u.CanWrite() {
+		if !u.IsStaff() || !tokenMay(t, scope, writes) || writes && !u.CanWrite() {
 			apiError(w, http.StatusForbidden, "forbidden", "this token may not "+scope)
 			return
 		}
@@ -129,6 +115,68 @@ func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
 		ctx = context.WithValue(ctx, ctxAPIKey{}, t)
 		next(w, r.WithContext(ctx))
 	})
+}
+
+// readScopes are the scopes whose reading calls the scope read covers: the
+// billing API, not the DNS of the EmailZit link (dns:mail).
+var readScopes = map[string]bool{"customers:read": true, "usage:read": true}
+
+// tokenMay reports whether a token may make a call that needs scope: with
+// that scope, or with read for a reading call of the billing API.
+func tokenMay(t *store.APIToken, scope string, writes bool) bool {
+	return t.HasScope(scope) || !writes && readScopes[scope] && t.HasScope(store.ScopeRead)
+}
+
+// apiTokenUser checks a sent token: the block of the address, the token,
+// its expiry and its address list. A wrong or expired token counts as a
+// failed sign-in of the address, except from a trusted API client, which
+// gets a limit of its own instead (it must never lock out the address of a
+// monitoring server). On failure it has answered.
+func (s *Server) apiTokenUser(w http.ResponseWriter, r *http.Request, tok string) (*store.User, *store.APIToken, bool) {
+	ctx := r.Context()
+	ip := clientIP(r)
+	if until := s.guard.blocked(ctx, ip); !until.IsZero() {
+		w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(until).Seconds())+1))
+		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts from this address")
+		return nil, nil, false
+	}
+	trusted := s.trustedAPIClient(ctx, ip)
+	if trusted {
+		if wait := s.apiClientLimit.wait(ip); wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			apiError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong API tokens from this address")
+			return nil, nil, false
+		}
+	}
+	u, t, err := s.store.UserByAPIToken(ctx, strings.TrimSpace(tok), ip)
+	switch {
+	case errors.Is(err, store.ErrBadToken):
+		code, msg := "invalid_token", "invalid API token"
+		if errors.Is(err, store.ErrTokenExpired) {
+			code, msg = "expired_token", "the API token has expired"
+		}
+		if trusted {
+			s.apiClientLimit.fail(ip)
+			s.log.Warn("wrong API token from a trusted API client", "ip", ip, "error", code)
+		} else {
+			s.guard.fail(ctx, ip, "", "API token")
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="HostZit", error="`+code+`"`)
+		apiError(w, http.StatusUnauthorized, "unauthorized", msg)
+		return nil, nil, false
+	case errors.Is(err, store.ErrTokenAddress):
+		// a valid token from the wrong address: not counted as a failed
+		// sign-in, or a server whose second address is missing would
+		// block itself
+		s.log.Warn("API token used from an address it does not allow", "token", t.Name, "ip", ip)
+		apiError(w, http.StatusForbidden, "forbidden_address", "the token may not be used from this address")
+		return nil, nil, false
+	case err != nil:
+		s.log.Error("API sign-in", "err", err)
+		apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		return nil, nil, false
+	}
+	return u, t, true
 }
 
 func apiToken(r *http.Request) *store.APIToken {
@@ -239,8 +287,21 @@ func readJSON(r *http.Request, v any) error {
 	return nil
 }
 
+// apiVersion is the version of the API under /api/v1: it grows by
+// additions only (new calls, fields and scopes), listed in apiFeatures.
+const apiVersion = "1.1"
+
+// apiFeatures are the optional parts of the API this version has; other
+// products use only what is listed here.
+var apiFeatures = []string{"read_scope", "instance_id", "status_summary", "sites", "certificates", "trusted_api_clients", "token_step_up"}
+
+func (s *Server) apiInfoFields(r *http.Request) map[string]any {
+	return map[string]any{"product": "hostzit", "version": s.Version, "panel_url": s.hostingSettings(r.Context()).PanelURL,
+		"api_version": apiVersion, "features": apiFeatures}
+}
+
 func (s *Server) apiInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"product": "hostzit", "version": s.Version, "panel_url": s.hostingSettings(r.Context()).PanelURL})
+	writeJSON(w, http.StatusOK, s.apiInfoFields(r))
 }
 
 func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +317,7 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out["helper_error"] = storeErr(err)
 	}
+	s.statusSummary(r.Context(), out)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -894,6 +956,11 @@ func (s *Server) proofPublished(ctx context.Context, z *store.Zone, want hosting
 
 func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	how, err := s.confirmTokenStepUp(r)
+	if err != nil {
+		s.showAccount(w, r, http.StatusUnauthorized, &accountData{}, err.Error())
+		return
+	}
 	var scopes []string
 	for _, sc := range store.Scopes {
 		if r.FormValue("scope_"+sc) != "" {
@@ -906,7 +973,7 @@ func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, storeErr(err))
 		return
 	}
-	s.audit(r, "api.token.create", "user:"+u.Username, "API token #%d %q created (%s)%s", id, r.FormValue("name"), strings.Join(scopes, " "), tokenFrom(allowed))
+	s.audit(r, "api.token.create", "user:"+u.Username, "API token #%d %q created (%s)%s, confirmed by %s", id, r.FormValue("name"), strings.Join(scopes, " "), tokenFrom(allowed), how)
 	s.showAccount(w, r, http.StatusOK, &accountData{NewToken: tok}, "")
 }
 
@@ -939,27 +1006,35 @@ func tokenFrom(allowed []string) string {
 
 // apiInfoChecked answers /zit/info without a token, as before, but checks
 // a token that is sent: the other product tests a new token with it
-// (EmailZit at the pairing), so a wrong one must not pass.
+// (EmailZit at the pairing), so a wrong one must not pass. With a valid
+// token the answer adds the id of this installation and what the token is.
 func (s *Server) apiInfoChecked(w http.ResponseWriter, r *http.Request) {
-	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-		ip := clientIP(r)
-		if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
-			apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts from this address")
-			return
-		}
-		_, _, err := s.store.UserByAPIToken(r.Context(), strings.TrimSpace(tok), ip)
-		switch {
-		case errors.Is(err, store.ErrBadToken):
-			s.guard.fail(r.Context(), ip, "", "API token")
-			apiError(w, http.StatusUnauthorized, "unauthorized", "invalid API token")
-			return
-		case errors.Is(err, store.ErrTokenAddress):
-			apiError(w, http.StatusForbidden, "forbidden_address", "the token may not be used from this address")
-			return
-		case err != nil:
-			apiError(w, http.StatusInternalServerError, "internal", "internal error")
-			return
-		}
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		s.apiInfo(w, r)
+		return
 	}
-	s.apiInfo(w, r)
+	_, t, ok := s.apiTokenUser(w, r, tok)
+	if !ok {
+		return
+	}
+	out := s.apiInfoFields(r)
+	id, err := s.store.InstanceID(r.Context())
+	if err != nil {
+		s.log.Error("instance id", "err", err)
+		apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	scopes := t.Scopes
+	if scopes == nil {
+		scopes = []string{}
+	}
+	var exp *time.Time
+	if t.ExpiresAt != nil {
+		e := t.ExpiresAt.UTC()
+		exp = &e
+	}
+	out["instance_id"] = id
+	out["token"] = map[string]any{"name": t.Name, "scopes": scopes, "expires_at": exp}
+	writeJSON(w, http.StatusOK, out)
 }

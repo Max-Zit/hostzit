@@ -86,7 +86,13 @@ func scanSite(row pgx.Row) (*Site, error) {
 }
 
 func (s *Store) querySites(ctx context.Context, where string, args ...any) ([]*Site, error) {
-	rows, err := s.db.Query(ctx, `SELECT `+siteCols+siteFrom+` WHERE `+where+` ORDER BY s.domain`, args...)
+	return s.querySitesBy(ctx, where, `s.domain`, args...)
+}
+
+// querySitesBy lists sites in an order (and with a LIMIT) given by a
+// constant of this package, never by a caller's text.
+func (s *Store) querySitesBy(ctx context.Context, where, order string, args ...any) ([]*Site, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+siteCols+siteFrom+` WHERE `+where+` ORDER BY `+order, args...)
 	if err != nil {
 		return nil, err
 	}

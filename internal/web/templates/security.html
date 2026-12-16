@@ -40,6 +40,14 @@
   <p class="muted small">{{.T "These addresses and networks cannot reach any website, the panels or SSH. Websites cannot send mail directly in any case: their mail goes through the queue with the hourly limit of the package."}}</p>
   <form method="post" action="/settings/security/blocked" class="stack"><textarea name="blocked" rows="4" class="mono small" spellcheck="false" placeholder="198.51.100.0/24">{{.Data.Blocked}}</textarea><div><button class="secondary">{{.T "Save"}}</button></div></form>
 </section>
+<section class="panel" id="api-clients">
+  <h2>{{template "icon" "key"}}{{.T "Trusted API clients"}}</h2>
+  <p class="muted small">{{.T "Servers that read the REST API of this panel, for example FullZit. A wrong or expired API token from these addresses does not block the address: the server gets an error and at most 30 such attempts a minute. Signing in to the panels from these addresses stays protected as before."}}</p>
+  <form method="post" action="/settings/security/api-clients" class="stack">
+    <label><span>{{.T "Addresses"}} <small>{{.T "optional"}}</small></span><textarea name="addresses" rows="3" class="mono small" spellcheck="false" placeholder="203.0.113.10&#10;2001:db8::10">{{.Data.APIClients}}</textarea><small>{{.T "One address per line, IPv4 or IPv6. Networks are not allowed."}}</small></label>
+    <div><button class="secondary">{{.T "Save"}}</button></div>
+  </form>
+</section>
 <section class="panel">
   <h2>{{template "icon" "shield"}}{{.T "Web application firewall"}}</h2>
   {{if .Data.WAF}}<p class="small"><span class="badge ok"><i></i>ModSecurity + OWASP CRS</span> <span class="muted">{{.T "Customers switch it on per website (Websites → the site → Access and protection), may let it only log, and switch off single rules that block their site by mistake."}}</span></p>

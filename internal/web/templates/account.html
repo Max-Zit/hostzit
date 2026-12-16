@@ -81,7 +81,9 @@
     <label class="inline">{{.T "Valid for (days)"}} <input type="number" name="days" value="365" min="0" max="3650" class="num-sm"></label>
     </div>
     <label>{{.T "Allowed addresses"}} <small>{{.T "optional"}}</small><textarea name="allowed" rows="2" class="mono" spellcheck="false" placeholder="203.0.113.10&#10;2001:db8::10"></textarea><small>{{.T "The token then works only from these addresses or networks. Enter every address of the other server, IPv4 and IPv6: it may come over either."}}</small></label>
-    <div class="row">{{range scopes}}<label class="check"><input type="checkbox" name="scope_{{.}}" {{if ne . "dns:mail"}}checked{{end}}><span class="mono small">{{.}}</span></label>{{end}}</div>
+    <div class="row">{{range scopes}}<label class="check"><input type="checkbox" name="scope_{{.}}" {{if and (ne . "dns:mail") (ne . "read")}}checked{{end}}><span class="mono small">{{.}}</span>{{if eq . "read"}} <small class="muted">{{$.T "only reads, recommended for monitoring (FullZit)"}}</small>{{end}}</label>{{end}}</div>
+    {{if .User.TOTPEnabled}}<label>{{.T "Code from the app"}}<input name="stepup_code" required inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{.T "A new API token needs a current code from your authenticator app."}}</small></label>
+    {{else}}<label>{{.T "Current password"}} <small>{{.T "optional"}}</small><input type="password" name="stepup_password" autocomplete="current-password"><small>{{.T "A new API token needs your password, or a sign-in within the last 10 minutes (company sign-in)."}}</small></label>{{end}}
     <div><button class="primary">{{template "icon" "plus"}}{{.T "Create API token"}}</button></div>
   </form>
   <details class="mt"><summary class="small">{{.T "How to use the API"}}</summary>
@@ -96,7 +98,10 @@ PUT  /api/v1/customers/{id}/package   {"package": "wp-pro"}
 GET  /api/v1/customers/{id}/usage
 POST /api/v1/customers/{id}/sso       → {"url": "…"} {{.T "one-time sign-in link, 60 s"}}
 GET  /api/v1/jobs/{id}
-GET  /api/v1/packages</pre>
+GET  /api/v1/packages
+GET  /api/v1/customers/{id}/sites
+GET  /api/v1/certificates?expiring_within_days=30
+GET  /api/v1/server/status</pre>
   </details>
 </section>
 {{end}}

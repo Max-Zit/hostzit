@@ -87,6 +87,8 @@ type Server struct {
 	releaseCheck func(ctx context.Context, u UpdateSettings, current string) (map[string]any, error)
 	// checkingRelease: an automatic release check is running
 	checkingRelease atomic.Bool
+	// apiClientLimit counts the wrong API tokens of trusted API clients
+	apiClientLimit apiClientLimiter
 }
 
 // New creates the server.

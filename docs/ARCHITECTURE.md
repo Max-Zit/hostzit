@@ -236,6 +236,13 @@ with EmailZit (section 11).
   job id; `GET /jobs/{id}` and optional signed webhook to the portal.
 - `Idempotency-Key` on POST, so a retry from the portal never makes two
   accounts.
+- Monitoring (read-only, for FullZit): scope `read` (every reading call, no
+  write), `GET /zit/info` with a token adds `instance_id` + token info,
+  `GET /server/status` adds update / certificate / panel-backup summaries,
+  `GET /customers/{id}/sites`, `GET /certificates?expiring_within_days=`. New
+  tokens need a step-up (TOTP code, else password or a fresh sign-in);
+  trusted API clients (single addresses) are never blocked for wrong tokens
+  but rate-limited.
 
 ## 10. Version order (proposal)
 

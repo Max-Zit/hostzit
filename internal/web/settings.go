@@ -18,6 +18,8 @@ type securityData struct {
 	ClamAV  helper.MalwareStatus
 	WAF     bool
 	Inbound inboundView
+	// APIClients are the trusted API clients, one per line
+	APIClients string
 }
 
 func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +27,8 @@ func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) showSecurity(w http.ResponseWriter, r *http.Request, status int, x SecuritySettings, errMsg string) {
-	d := &securityData{X: x, Blocked: strings.Join(s.blockedList(r.Context()), "\n"), Malware: s.malwareSettings(r.Context()), Inbound: s.inboundView(r.Context())}
+	d := &securityData{X: x, Blocked: strings.Join(s.blockedList(r.Context()), "\n"), Malware: s.malwareSettings(r.Context()), Inbound: s.inboundView(r.Context()),
+		APIClients: strings.Join(s.apiClients(r.Context()).Addresses, "\n")}
 	_ = s.call(r.Context(), "system", "malware.status", struct{}{}, &d.ClamAV)
 	if in, err := s.serverInfo(r.Context()); err == nil {
 		d.WAF = in.WAF
