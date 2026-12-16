@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -151,33 +152,48 @@ func (s *Server) handleGeoUpdate(w http.ResponseWriter, r *http.Request) {
 // reapplyGeoSites writes the sites with a country rule again (after the
 // database came; before, their rule could not be written).
 func (s *Server) reapplyGeoSites(ctx context.Context, by string) error {
-	sites, err := s.store.Sites(ctx, 0)
-	if err != nil {
-		return err
-	}
-	for _, x := range sites {
-		if x.GeoMode != "" {
-			_ = s.applySite(ctx, by, x, false)
-		}
-	}
-	return nil
+	return s.reapplySites(ctx, by, func(x *store.Site) bool { return x.GeoMode != "" })
 }
 
 // reapplyTLSSites writes every site with a certificate again (after the
 // server-wide HTTP/2 switch changed).
 func (s *Server) reapplyTLSSites(ctx context.Context, by string) error {
+	return s.reapplySites(ctx, by, func(x *store.Site) bool { return x.Spec(false, 0).TLS })
+}
+
+// reapplySites writes the sites want picks again. It runs in the background
+// for a while: each site is loaded again under its account's lock right
+// before it is written, so a save of the customer meanwhile is not
+// overwritten with the old settings and a deleted site is not written back.
+func (s *Server) reapplySites(ctx context.Context, by string, want func(*store.Site) bool) error {
 	sites, err := s.store.Sites(ctx, 0)
 	if err != nil {
 		return err
 	}
-	for _, x := range sites {
-		if x.Spec(false, 0).TLS {
-			if err := s.applySite(ctx, by, x, false); err != nil {
-				s.log.Warn("site config", "site", x.Domain, "err", err)
-			}
+	for _, old := range sites {
+		if !want(old) {
+			continue
+		}
+		if err := s.reapplySite(ctx, by, old, want); err != nil {
+			s.log.Warn("site config", "site", old.Domain, "err", err)
 		}
 	}
 	return nil
+}
+
+func (s *Server) reapplySite(ctx context.Context, by string, old *store.Site, want func(*store.Site) bool) error {
+	defer s.lockCustomer(old.CustomerID)()
+	x, err := s.store.SiteByID(ctx, old.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if x.CustomerID != old.CustomerID || !want(x) {
+		return nil
+	}
+	return s.applySite(ctx, by, x, false)
 }
 
 func (s *Server) handleGeoSave(w http.ResponseWriter, r *http.Request) {

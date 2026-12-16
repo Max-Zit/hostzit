@@ -169,13 +169,23 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Verified *bool  `json:"email_verified"`
 		UPN      string `json:"preferred_username"`
+		// Microsoft Entra ID sends no email_verified; its optional claim
+		// xms_edov says the domain owner verified the address
+		EDOV any `json:"xms_edov"`
 	}
 	_ = idt.Claims(&claims)
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
+	verified := claims.Verified != nil && *claims.Verified
+	if email != "" && !verified {
+		verified = claims.EDOV == true || claims.EDOV == "true" || claims.EDOV == "1"
+	}
 	if email == "" && strings.Contains(claims.UPN, "@") {
 		email = strings.ToLower(claims.UPN)
 	}
-	if email == "" || claims.Verified != nil && !*claims.Verified {
+	// Only a verified address: with a provider where users edit their own
+	// address, anyone could otherwise type an administrator's address and
+	// sign in as that administrator.
+	if email == "" || !verified {
 		fail("the provider sent no verified e-mail address")
 		return
 	}

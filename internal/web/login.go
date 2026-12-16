@@ -524,6 +524,8 @@ type loginGuard struct {
 	mu    sync.Mutex
 	ips   map[string][]time.Time
 	users map[string][]time.Time
+	// swept: when the maps were last cleared of old entries
+	swept time.Time
 }
 
 const maxBlock = 7 * 24 * time.Hour
@@ -581,6 +583,7 @@ func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 	exempt := g.exempt(ctx, ip)
 	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
 	g.mu.Lock()
+	g.sweep(since)
 	if username != "" {
 		k := strings.ToLower(username)
 		g.users[k] = append(prune(g.users[k], since), g.now())
@@ -604,6 +607,27 @@ func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 		}
 		_, _ = g.store.BlockIP(ctx, ip, d, reason)
 		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+ip, "address blocked after failed sign-ins ("+reason+")")
+	}
+}
+
+// sweep drops the failures older than since, at most once a minute (call
+// with g.mu held): otherwise names and addresses tried only once stay in
+// memory for good, and a spray of made-up user names makes the maps grow
+// without end.
+func (g *loginGuard) sweep(since time.Time) {
+	now := g.now()
+	if now.Sub(g.swept) < time.Minute {
+		return
+	}
+	g.swept = now
+	for _, m := range []map[string][]time.Time{g.ips, g.users} {
+		for k, l := range m {
+			if l = prune(l, since); len(l) == 0 {
+				delete(m, k)
+			} else {
+				m[k] = l
+			}
+		}
 	}
 }
 

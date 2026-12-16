@@ -188,6 +188,14 @@ func (s *Server) nameTaken(ctx context.Context, customerID int64, dom string) er
 	if z, err := s.store.ZoneFor(ctx, dom); err == nil && z.CustomerID != customerID {
 		return errors.New("this domain belongs to another account on this server")
 	}
+	// A website of another account at or below the name: its A record
+	// points here, so the ownership check would pass for anyone, and a zone
+	// over it would take that account's names.
+	if n, err := s.store.OtherSiteName(ctx, customerID, dom, false); err != nil {
+		return err
+	} else if n != "" {
+		return errors.New("this domain belongs to another account on this server")
+	}
 	return nil
 }
 

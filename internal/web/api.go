@@ -117,7 +117,11 @@ func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
 			apiError(w, http.StatusInternalServerError, "internal", "internal error")
 			return
 		}
-		if !u.IsStaff() || !t.HasScope(scope) || (strings.HasSuffix(scope, ":write") || scope == "sso:create") && !u.CanWrite() {
+		// Every change needs an owner who may still write, whatever the
+		// scope: dns:mail also writes (PUT/DELETE), and a token outlives
+		// its owner's demotion to viewer.
+		writes := r.Method != http.MethodGet && r.Method != http.MethodHead || strings.HasSuffix(scope, ":write") || scope == "sso:create"
+		if !u.IsStaff() || !t.HasScope(scope) || writes && !u.CanWrite() {
 			apiError(w, http.StatusForbidden, "forbidden", "this token may not "+scope)
 			return
 		}
@@ -508,6 +512,19 @@ func (s *Server) apiCustomerStatus(status string) http.HandlerFunc {
 		}
 		if c.Status == store.StatusTerminated && status != store.StatusTerminated {
 			apiError(w, http.StatusConflict, "conflict", "the customer is terminated")
+			return
+		}
+		// With four-eyes on, terminating waits for a second administrator
+		// here too, like in the admin panel: purging can follow the
+		// termination after the grace days, so one token must not do it.
+		if status == store.StatusTerminated && s.fourEyes(r.Context()) {
+			a, err := s.requestApproval(r, "customer.terminate", "customer:"+c.Username, "Terminate the customer "+c.Username,
+				map[string]string{"customer": strconv.FormatInt(c.ID, 10), "reason": in.Reason})
+			if err != nil {
+				apiError(w, http.StatusConflict, "conflict", storeErr(err))
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]any{"approval_id": a.ID, "status": "pending_approval"})
 			return
 		}
 		by := apiActor(r)

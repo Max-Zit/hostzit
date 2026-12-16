@@ -119,8 +119,10 @@ func TestDomainOwnershipCheck(t *testing.T) {
 		t.Fatalf("subdomain of own zone: %d", st)
 	}
 	// DNS zones are checked the same way
-	if st, _, loc := c.post("/dns", url.Values{"zone": {"stranger.example"}}); st != http.StatusSeeOther || loc != "/dns" {
-		t.Fatalf("zone without proof: %d %s", st, loc)
+	// the long message with the TXT token is shown on the page itself (it
+	// does not fit the flash cookie)
+	if st, body, _ := c.post("/dns", url.Values{"zone": {"stranger.example"}}); st != http.StatusBadRequest || !strings.Contains(body, "_hostzit-verify.stranger.example") || !strings.Contains(body, "hostzit-verify=") {
+		t.Fatalf("zone without proof: %d\n%s", st, body)
 	}
 	if z, err := e.st.ZoneByName(ctx, "stranger.example"); err == nil {
 		t.Fatalf("zone created without proof: %v", z)
@@ -180,5 +182,77 @@ func TestDomainCheckOnByDefault(t *testing.T) {
 	}
 	if e.srv.security(ctx).DomainCheck {
 		t.Fatal("a saved \"off\" was not kept")
+	}
+}
+
+// A customer cannot take a domain another customer already serves as a
+// website: its A record points at this shared server, so that alone must
+// not count as proof, and a zone over it is refused also without the check.
+func TestZoneOverAnotherCustomersSite(t *testing.T) {
+	fr := &fakeResolver{txt: map[string][]string{}, ip: map[string][]net.IPAddr{}, ns: map[string][]*net.NS{}}
+	old := domainResolver
+	domainResolver = fr
+	t.Cleanup(func() { domainResolver = old })
+
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	a.ok("/settings/hosting", url.Values{"mode": {"shared"}, "server_name": {"host1.hostzit.test"}, "ipv4": {"192.0.2.10"}, "nameservers": {"ns1.hostzit.test\nns2.hostzit.test"},
+		"default_php": {"8.4"}, "grace_days": {"14"}, "spf": {"v=spf1 a mx ~all"}})
+	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"9"}, "max_dbs": {"1"}, "max_zones": {"9"}, "disk_mb": {"100"}, "inodes": {"0"},
+		"cpu_percent": {"100"}, "memory_mb": {"512"}, "processes": {"50"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"16"}})
+	x := DefaultSecurity
+	x.DomainCheck = true
+	if err := e.st.SetSetting(ctx, settingSecurity, x); err != nil {
+		t.Fatal(err)
+	}
+	// customer A serves shop.example.com, its DNS is elsewhere
+	a.ok("/customers/new", url.Values{"username": {"alpha"}, "package": {"1"}, "domain": {"shop.example.com"}, "password": {"alpha password 123"}})
+	a.ok("/customers/new", url.Values{"username": {"beta"}, "package": {"1"}, "password": {"beta password 123"}})
+	for _, n := range []string{"example.com", "shop.example.com", "www.shop.example.com", "blog.shop.example.com"} {
+		fr.ip[n] = []net.IPAddr{{IP: net.ParseIP("192.0.2.10")}}
+	}
+	b := e.client(e.panel.URL)
+	b.ok("/login", url.Values{"username": {"beta"}, "password": {"beta password 123"}})
+	for _, dom := range []string{"example.com", "shop.example.com"} {
+		if st, body, _ := b.post("/dns", url.Values{"zone": {dom}}); st != http.StatusBadRequest || !strings.Contains(body, "belongs to another account") {
+			t.Fatalf("zone %s over another customer's site: %d\n%s", dom, st, body)
+		}
+		if _, err := e.st.ZoneByName(ctx, dom); err == nil {
+			t.Fatalf("zone %s created over another customer's site", dom)
+		}
+	}
+	if st, body, _ := b.post("/sites/new", url.Values{"domain": {"example.com"}}); st != http.StatusBadRequest || !strings.Contains(body, "belongs to another account") {
+		t.Fatalf("site over another customer's site: %d\n%s", st, body)
+	}
+	// below it, "points here" is no proof; the TXT record still is
+	if st, body, _ := b.post("/sites/new", url.Values{"domain": {"blog.shop.example.com"}}); st != http.StatusBadRequest || !strings.Contains(body, "_hostzit-verify.blog.shop.example.com") {
+		t.Fatalf("A record below another customer's site accepted: %d\n%s", st, body)
+	}
+	beta, err := e.st.CustomerByRef(ctx, "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := e.srv.domainToken(ctx, beta, "blog.shop.example.com")
+	fr.txt["_hostzit-verify.blog.shop.example.com"] = []string{tok}
+	if st, body, _ := b.post("/sites/new", url.Values{"domain": {"blog.shop.example.com"}}); st != http.StatusSeeOther {
+		t.Fatalf("TXT proof below another customer's site: %d\n%s", st, body)
+	}
+	// the store refuses it too (imports, transfers), the owner may
+	if _, err := e.st.CreateZone(ctx, beta.ID, "example.com", nil); err == nil {
+		t.Fatal("store made a zone over another customer's site")
+	}
+	alpha, err := e.st.CustomerByRef(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.st.OtherSiteName(ctx, alpha.ID, "example.com", false); err != nil || n != "blog.shop.example.com" {
+		t.Fatalf("other site name: %q %v", n, err)
+	}
+	if n, _ := e.st.OtherSiteName(ctx, alpha.ID, "www.shop.example.com", true); n != "" {
+		t.Fatalf("own site reported as another's: %q", n)
+	}
+	if _, err := e.st.CreateZone(ctx, alpha.ID, "www.shop.example.com", nil); err != nil {
+		t.Fatalf("owner's zone: %v", err)
 	}
 }

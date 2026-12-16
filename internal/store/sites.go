@@ -339,6 +339,24 @@ func (s *Store) ZoneFor(ctx context.Context, name string) (*Zone, error) {
 	return best, nil
 }
 
+// otherSiteNameSQL matches a host name of another customer's site at or
+// below $1 (with $3 also above it). right() instead of LIKE: a name is not
+// a pattern, and "_" in a label would be a wildcard.
+const otherSiteNameSQL = `SELECT n.name FROM site_names n JOIN sites s ON s.id=n.site_id
+	WHERE s.customer_id<>$2 AND (n.name=$1 OR right(n.name, length($1)+1)='.'||$1
+		OR ($3 AND right($1, length(n.name)+1)='.'||n.name)) LIMIT 1`
+
+// OtherSiteName returns a host name a website of another customer uses at
+// or below name (with above also above it), "" when there is none.
+func (s *Store) OtherSiteName(ctx context.Context, customerID int64, name string, above bool) (string, error) {
+	var n string
+	err := s.db.QueryRow(ctx, otherSiteNameSQL, name, customerID, above).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return n, err
+}
+
 // CreateZone adds a zone with its first records.
 func (s *Store) CreateZone(ctx context.Context, customerID int64, name string, recs []hosting.Record) (*Zone, error) {
 	name, err := hosting.NormalizeDomain(name)
@@ -354,6 +372,16 @@ func (s *Store) CreateZone(ctx context.Context, customerID int64, name string, r
 	// over names of another.
 	var other int64
 	err = tx.QueryRow(ctx, `SELECT customer_id FROM zones WHERE ($1 LIKE '%.'||name OR name LIKE '%.'||$1) AND customer_id<>$2 LIMIT 1`, name, customerID).Scan(&other)
+	if err == nil {
+		return nil, errors.New("this domain belongs to another account on this server")
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	// Nor over a website of another customer: the zone would make every
+	// name below it this customer's (ownership check, the EmailZit API).
+	var used string
+	err = tx.QueryRow(ctx, otherSiteNameSQL, name, customerID, false).Scan(&used)
 	if err == nil {
 		return nil, errors.New("this domain belongs to another account on this server")
 	}

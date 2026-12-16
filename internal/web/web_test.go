@@ -651,6 +651,9 @@ func TestFourEyes(t *testing.T) {
 	a := e.setupAdmin()
 	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
 	a.ok("/settings/security", url.Values{"session_hours": {"8"}, "idle_minutes": {"30"}, "max_attempts": {"5"}, "window_minutes": {"15"}, "block_minutes": {"30"}, "four_eyes": {"on"}})
+	if p := a.page("/audit"); !strings.Contains(p, "four-eyes off → on") || !strings.Contains(p, "domain check on → off") {
+		t.Fatal("security switches not in the audit log")
+	}
 	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"1"}, "max_dbs": {"1"}, "max_zones": {"1"}, "disk_mb": {"100"}, "inodes": {"0"},
 		"cpu_percent": {"0"}, "memory_mb": {"0"}, "processes": {"0"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"8"}, "mail_per_hour": {"0"}})
 	a.ok("/customers/new", url.Values{"username": {"victim"}, "package": {"1"}, "password": {"victim password 1"}})
@@ -676,6 +679,44 @@ func TestFourEyes(t *testing.T) {
 	b.ok("/approvals/"+itoa(list[0].ID)+"/approve", url.Values{})
 	if _, err := e.st.CustomerByRef(context.Background(), "victim"); err == nil {
 		t.Fatal("not deleted after approval")
+	}
+
+	// the API waits for the second administrator too
+	a.ok("/customers/new", url.Values{"username": {"apivictim"}, "package": {"1"}, "password": {"victim password 1"}})
+	body := a.ok("/account/tokens", url.Values{"name": {"portal"}, "days": {"30"}, "scope_customers:read": {"1"}, "scope_customers:write": {"1"}})
+	tok := regexp.MustCompile(`hzt_[A-Za-z0-9_-]+`).FindString(body)
+	terminate := func() (int, map[string]any) {
+		req, _ := http.NewRequest("POST", e.admin.URL+"/api/v1/customers/apivictim/terminate", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	st, out := terminate()
+	if st != http.StatusAccepted || out["status"] != "pending_approval" || out["approval_id"] == nil || out["job_id"] != nil {
+		t.Fatalf("API terminate with four-eyes: %d %v", st, out)
+	}
+	if c, _ := e.st.CustomerByRef(context.Background(), "apivictim"); c == nil || c.Status != store.StatusActive {
+		t.Fatal("terminated by the API without approval")
+	}
+	if st, _ := terminate(); st != http.StatusConflict {
+		t.Fatalf("second request while one waits: %d", st)
+	}
+	id := int64(out["approval_id"].(float64))
+	if st, _, _ := a.post("/approvals/"+itoa(id)+"/approve", url.Values{}); st != http.StatusSeeOther {
+		t.Fatal(st)
+	}
+	if c, _ := e.st.CustomerByRef(context.Background(), "apivictim"); c.Status != store.StatusActive {
+		t.Fatal("the token owner approved the API's request")
+	}
+	b.ok("/approvals/"+itoa(id)+"/approve", url.Values{})
+	if c, _ := e.st.CustomerByRef(context.Background(), "apivictim"); c.Status != store.StatusTerminated {
+		t.Fatalf("not terminated after approval: %s", c.Status)
 	}
 }
 
@@ -727,6 +768,49 @@ func TestNoticeKind(t *testing.T) {
 		"service:nginx": "server", "reboot": "server", "security-updates": "updates", "approval:3": "approval", "limits:shop1": "limits", "malware:shop1": "malware"} {
 		if got := noticeKind(key); got != want || !slices.Contains(noticeKinds, got) {
 			t.Errorf("%s: %s", key, got)
+		}
+	}
+}
+
+// A token keeps its scopes when its owner becomes a viewer, but it may no
+// longer change anything: dns:mail writes too (PUT/DELETE).
+func TestAPITokenOfDemotedOwner(t *testing.T) {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	body := a.ok("/account/tokens", url.Values{"name": {"mail"}, "days": {"30"}, "scope_dns:mail": {"1"}})
+	tok := regexp.MustCompile(`hzt_[A-Za-z0-9_-]+`).FindString(body)
+	if tok == "" {
+		t.Fatal("no token shown")
+	}
+	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
+	call := func(method, path string) int {
+		req, _ := http.NewRequest(method, e.admin.URL+path, strings.NewReader(`{"records":[]}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if st := call("PUT", "/api/v1/dns/zones/nothere.example/owned/emailzit"); st == http.StatusForbidden {
+		t.Fatalf("administrator's token refused: %d", st)
+	}
+	users, _ := e.st.Users(ctx)
+	for _, u := range users {
+		if u.Username == "root1" {
+			if err := e.st.UpdateUser(ctx, u.ID, "", store.RoleViewer, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if st := call("GET", "/api/v1/domains/nothere.example"); st == http.StatusForbidden {
+		t.Fatalf("viewer's token cannot read: %d", st)
+	}
+	for _, m := range [][2]string{{"PUT", "/api/v1/dns/zones/nothere.example/owned/emailzit"}, {"DELETE", "/api/v1/dns/zones/nothere.example/owned/emailzit"}, {"DELETE", "/api/v1/link/emailzit"}} {
+		if st := call(m[0], m[1]); st != http.StatusForbidden {
+			t.Fatalf("viewer's token: %s %s answered %d", m[0], m[1], st)
 		}
 	}
 }

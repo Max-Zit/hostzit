@@ -116,13 +116,20 @@ func (s *Server) checkOwnership(ctx context.Context, c *store.Customer, dom stri
 	if err != nil {
 		return err
 	}
+	// "Points at this server" proves nothing for a name next to a website of
+	// another account: on a shared server that account's names point here
+	// too (a wildcard record, a parent domain it serves).
+	other, err := s.store.OtherSiteName(ctx, c.ID, dom, true)
+	if err != nil {
+		return err
+	}
 	hs := s.hostingSettings(ctx)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if txt, err := domainResolver.LookupTXT(ctx, "_hostzit-verify."+dom); err == nil && slices.Contains(txt, tok) {
 		return nil
 	}
-	if addrs, err := domainResolver.LookupIPAddr(ctx, dom); err == nil {
+	if addrs, err := domainResolver.LookupIPAddr(ctx, dom); err == nil && other == "" {
 		for _, a := range addrs {
 			if (hs.IPv4 != "" && a.IP.Equal(net.ParseIP(hs.IPv4))) || (hs.IPv6 != "" && a.IP.Equal(net.ParseIP(hs.IPv6))) {
 				return nil

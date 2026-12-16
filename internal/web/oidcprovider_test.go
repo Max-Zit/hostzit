@@ -168,6 +168,31 @@ func TestOIDCProvider(t *testing.T) {
 	if resp, _ := http.DefaultClient.Do(req); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("userinfo with a bad token: %d", resp.StatusCode)
 	}
+	// "log in as": the customer gave neither password nor code, so the
+	// token claims no sign-in method
+	_, _, sso := a.post("/customers/"+itoa(cust.ID)+"/login", url.Values{})
+	d := e.client(e.panel.URL)
+	if st, _, _ := d.get(mustURL(sso).Path); st != http.StatusSeeOther {
+		t.Fatalf("sso link refused: %s", sso)
+	}
+	_, _, loc := d.get(authURL)
+	lu, _ := url.Parse(loc)
+	form = url.Values{"grant_type": {"authorization_code"}, "code": {lu.Query().Get("code")}, "redirect_uri": {redirect}, "code_verifier": {verifier}}
+	st, out = token(form, "emailzit", secret)
+	if st != http.StatusOK {
+		t.Fatalf("token for the acting administrator: %d %v", st, out)
+	}
+	tok, err = jwt.ParseSigned(out["id_token"].(string), []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra.AMR = nil
+	if err := tok.Claims(keys[0].Key, &std, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if len(extra.AMR) != 0 || extra.Username != "shop" {
+		t.Fatalf("acting administrator's token claims %v for %s", extra.AMR, extra.Username)
+	}
 	// switched off: no client any more
 	a.ok("/settings/emailzit/sso", url.Values{"off": {"on"}})
 	if st, _, _ := c.get(authURL); st != http.StatusBadRequest {

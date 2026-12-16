@@ -19,12 +19,19 @@ func (s *Server) handleMyZones(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
+	s.showZones(w, r, http.StatusOK, c, "")
+}
+
+// showZones renders the zone list; errMsg (already translated) is shown on
+// the page itself: the ownership error with its TXT token is too long for
+// the flash cookie.
+func (s *Server) showZones(w http.ResponseWriter, r *http.Request, status int, c *store.Customer, errMsg string) {
 	list, err := s.store.Zones(r.Context(), c.ID)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.render(w, r, http.StatusOK, "zones", &Page{Title: "Domains and DNS", Nav: "dns", Customer: c, Data: &zonesData{Zones: list, NS: s.hostingSettings(r.Context()).Nameservers}})
+	s.render(w, r, status, "zones", &Page{Title: "Domains and DNS", Nav: "dns", Customer: c, Error: errMsg, Data: &zonesData{Zones: list, NS: s.hostingSettings(r.Context()).Nameservers}})
 }
 
 func (s *Server) handleZoneCreate(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +45,7 @@ func (s *Server) handleZoneCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.domainAllowed(r, c, dom); err != nil {
-		s.redirectErr(w, r, "/dns", pageErr(s.lang(r, userFrom(r)), err))
+		s.showZones(w, r, http.StatusBadRequest, c, pageErr(s.lang(r, userFrom(r)), err))
 		return
 	}
 	p, _ := s.store.PackageByID(r.Context(), c.PackageID)
