@@ -144,6 +144,28 @@ func Fetch(ctx context.Context, hc *http.Client, source, version string) (*Manif
 	return m, raw, sig, nil
 }
 
+// FetchChannel fetches and verifies a version the way Latest found it: on a
+// mirror the testing channel's candidates are in <source>/testing, and a
+// stable release newer than the candidate is offered on testing too, so
+// both places are tried. It returns the source the files are downloaded
+// from. The version check of Fetch stays: a replayed older release is
+// refused in either place.
+func FetchChannel(ctx context.Context, hc *http.Client, source, channel, version string) (*Manifest, string, error) {
+	if channel == ChannelTesting && !strings.HasPrefix(source, "https://github.com/") {
+		ts := strings.TrimRight(source, "/") + "/testing"
+		m, _, _, terr := Fetch(ctx, hc, ts, version)
+		if terr == nil {
+			return m, ts, nil
+		}
+		m, _, _, err := Fetch(ctx, hc, source, version)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w (testing: %v)", err, terr)
+		}
+		return m, source, nil
+	}
+	m, _, _, err := Fetch(ctx, hc, source, version)
+	return m, source, err
+}
 func get(ctx context.Context, hc *http.Client, url string, limit int64) ([]byte, error) {
 	if strings.HasPrefix(url, "file://") {
 		return os.ReadFile(strings.TrimPrefix(url, "file://")) // #nosec G304 -- an administrator's local release directory

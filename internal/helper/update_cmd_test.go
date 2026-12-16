@@ -1,8 +1,16 @@
 package helper
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/max-zit/hostzit/internal/update"
 )
 
 // The panel update must wait for the dpkg lock (Debian's automatic updates
@@ -57,5 +65,41 @@ func TestUpdateOnlyNewerThanInstalled(t *testing.T) {
 	}
 	if c := strings.Join(updateCommand("u", "p.deb", true), " "); !strings.Contains(c, "--allow-downgrades") {
 		t.Fatalf("development build cannot go back: %q", c)
+	}
+}
+
+// A candidate a mirror offers on the testing channel (in <source>/testing)
+// is fetched from there: the install gets past the signed manifest of the
+// asked version (and stops here only because the test manifest has no
+// package).
+func TestUpdateInstallMirrorTesting(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := update.TrustedKeys
+	update.TrustedKeys = []string{base64.StdEncoding.EncodeToString(pub)}
+	t.Cleanup(func() { update.TrustedKeys = old })
+	dir := t.TempDir()
+	put := func(sub, v string) {
+		d := filepath.Join(dir, sub)
+		_ = os.MkdirAll(d, 0o700)
+		raw, _ := json.Marshal(update.Manifest{Product: "hostzit", Version: v})
+		_ = os.WriteFile(filepath.Join(d, "manifest.json"), raw, 0o600)
+		_ = os.WriteFile(filepath.Join(d, "manifest.json.sig"), update.Sign(raw, priv), 0o600)
+	}
+	put("", "0.5.0")
+	put("testing", "0.5.1")
+	src := "file://" + filepath.ToSlash(dir)
+	if !validSource(src) {
+		t.Skip("the temporary folder is no file:/// address here")
+	}
+	h, fr, _, _ := newTest(t)
+	fr.out = map[string]string{"dpkg-query -W -f=${Version} hostzit": "0.5.0"}
+	r := call(t, h, "update.install", updateArgs{Source: src, Channel: "testing", Version: "0.5.1"})
+	if r.OK || !strings.Contains(r.Error, "no package for this server") {
+		t.Fatalf("candidate of the mirror: %+v", r)
+	}
+	// on the official channel the candidate is not offered
+	r = call(t, h, "update.install", updateArgs{Source: src, Channel: "official", Version: "0.5.1"})
+	if r.OK || !strings.Contains(r.Error, "could not be verified") {
+		t.Fatalf("official channel: %+v", r)
 	}
 }

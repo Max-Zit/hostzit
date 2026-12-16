@@ -67,7 +67,9 @@ func (h *Helper) updateInstall(ctx context.Context, a updateArgs) (any, error) {
 		src = update.DefaultSource
 	}
 	hc := &http.Client{Timeout: 10 * time.Minute}
-	m, _, _, err := update.Fetch(ctx, hc, src, a.Version)
+	// the candidates of a mirror's testing channel are in <source>/testing,
+	// where updateCheck (update.Latest) found them
+	m, src, err := update.FetchChannel(ctx, hc, src, a.Channel, a.Version)
 	if err != nil {
 		return nil, userErr("the release could not be verified: " + err.Error())
 	}

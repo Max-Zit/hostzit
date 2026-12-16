@@ -148,3 +148,40 @@ func TestChannels(t *testing.T) {
 		t.Fatalf("testing offers %s after 0.6.0", m.Version)
 	}
 }
+
+// The version Latest offers on a mirror's testing channel is fetched from
+// where it was found: the candidate from <source>/testing, a newer stable
+// release from the source itself; a version found in neither place (a
+// replayed older manifest) is refused.
+func TestFetchChannel(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	old := TrustedKeys
+	TrustedKeys = []string{base64.StdEncoding.EncodeToString(pub)}
+	defer func() { TrustedKeys = old }()
+	dir := t.TempDir()
+	put := func(sub, v string) {
+		d := filepath.Join(dir, sub)
+		_ = os.MkdirAll(d, 0o700)
+		raw, _ := json.Marshal(Manifest{Product: "hostzit", Version: v})
+		_ = os.WriteFile(filepath.Join(d, "manifest.json"), raw, 0o600)
+		_ = os.WriteFile(filepath.Join(d, "manifest.json.sig"), Sign(raw, priv), 0o600)
+	}
+	src := "file://" + filepath.ToSlash(dir)
+	put("", "0.5.0")
+	put("testing", "0.5.1")
+	ctx := context.Background()
+	m, from, err := FetchChannel(ctx, http.DefaultClient, src, ChannelTesting, "0.5.1")
+	if err != nil || m.Version != "0.5.1" || from != src+"/testing" {
+		t.Fatalf("candidate: %v %q %v", m, from, err)
+	}
+	if _, _, err := FetchChannel(ctx, http.DefaultClient, src, ChannelStable, "0.5.1"); err == nil {
+		t.Fatal("stable channel fetched the candidate")
+	}
+	put("", "0.6.0")
+	if m, from, err := FetchChannel(ctx, http.DefaultClient, src, ChannelTesting, "0.6.0"); err != nil || m.Version != "0.6.0" || from != src {
+		t.Fatalf("newer stable on testing: %v %q %v", m, from, err)
+	}
+	if _, _, err := FetchChannel(ctx, http.DefaultClient, src, ChannelTesting, "0.4.0"); err == nil {
+		t.Fatal("a version in neither place accepted")
+	}
+}
