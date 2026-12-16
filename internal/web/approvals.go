@@ -26,13 +26,10 @@ func (s *Server) fourEyes(ctx context.Context) bool { return s.security(ctx).Fou
 
 // askApproval stores the request and tells the administrator.
 func (s *Server) askApproval(w http.ResponseWriter, r *http.Request, back, action, target, summary string, params map[string]string) {
-	a := &store.Approval{Action: action, Target: target, Summary: summary, Params: params, RequestedBy: userFrom(r).Username}
-	if err := s.store.RequestApproval(r.Context(), a); err != nil {
+	if _, err := s.requestApproval(r, action, target, summary, params); err != nil {
 		s.redirectErr(w, r, back, storeErr(err))
 		return
 	}
-	s.audit(r, "approval.request", target, "%s: %s", action, summary)
-	s.notify(r.Context(), "approval:"+strconv.FormatInt(a.ID, 10), nil, "HostZit: approval needed", userFrom(r).Username+" asks for: "+summary+"\n\nApprove or reject it in the admin panel under Approvals.\n")
 	s.redirect(w, r, back, "A second administrator must approve this. It is listed under Approvals.")
 }
 
@@ -100,4 +97,25 @@ func errText(err error) string {
 		return "done"
 	}
 	return err.Error()
+}
+
+// requestApproval stores a pending action of the signed-in user (the panel
+// or the token owner of the API: that user cannot approve it), writes the
+// audit entry and tells the administrators.
+func (s *Server) requestApproval(r *http.Request, action, target, summary string, params map[string]string) (*store.Approval, error) {
+	u := userFrom(r)
+	if u == nil {
+		return nil, errors.New("no user to ask for the approval")
+	}
+	a := &store.Approval{Action: action, Target: target, Summary: summary, Params: params, RequestedBy: u.Username}
+	if err := s.store.RequestApproval(r.Context(), a); err != nil {
+		return nil, err
+	}
+	if apiToken(r) != nil {
+		s.apiAudit(r, "approval.request", target, "%s: %s", action, summary)
+	} else {
+		s.audit(r, "approval.request", target, "%s: %s", action, summary)
+	}
+	s.notify(r.Context(), "approval:"+strconv.FormatInt(a.ID, 10), nil, "HostZit: approval needed", u.Username+" asks for: "+summary+"\n\nApprove or reject it in the admin panel under Approvals.\n")
+	return a, nil
 }

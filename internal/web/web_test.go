@@ -677,6 +677,44 @@ func TestFourEyes(t *testing.T) {
 	if _, err := e.st.CustomerByRef(context.Background(), "victim"); err == nil {
 		t.Fatal("not deleted after approval")
 	}
+
+	// the API waits for the second administrator too
+	a.ok("/customers/new", url.Values{"username": {"apivictim"}, "package": {"1"}, "password": {"victim password 1"}})
+	body := a.ok("/account/tokens", url.Values{"name": {"portal"}, "days": {"30"}, "scope_customers:read": {"1"}, "scope_customers:write": {"1"}})
+	tok := regexp.MustCompile(`hzt_[A-Za-z0-9_-]+`).FindString(body)
+	terminate := func() (int, map[string]any) {
+		req, _ := http.NewRequest("POST", e.admin.URL+"/api/v1/customers/apivictim/terminate", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	st, out := terminate()
+	if st != http.StatusAccepted || out["status"] != "pending_approval" || out["approval_id"] == nil || out["job_id"] != nil {
+		t.Fatalf("API terminate with four-eyes: %d %v", st, out)
+	}
+	if c, _ := e.st.CustomerByRef(context.Background(), "apivictim"); c == nil || c.Status != store.StatusActive {
+		t.Fatal("terminated by the API without approval")
+	}
+	if st, _ := terminate(); st != http.StatusConflict {
+		t.Fatalf("second request while one waits: %d", st)
+	}
+	id := int64(out["approval_id"].(float64))
+	if st, _, _ := a.post("/approvals/"+itoa(id)+"/approve", url.Values{}); st != http.StatusSeeOther {
+		t.Fatal(st)
+	}
+	if c, _ := e.st.CustomerByRef(context.Background(), "apivictim"); c.Status != store.StatusActive {
+		t.Fatal("the token owner approved the API's request")
+	}
+	b.ok("/approvals/"+itoa(id)+"/approve", url.Values{})
+	if c, _ := e.st.CustomerByRef(context.Background(), "apivictim"); c.Status != store.StatusTerminated {
+		t.Fatalf("not terminated after approval: %s", c.Status)
+	}
 }
 
 // The local API socket serves only the DNS API, and only to a peer the

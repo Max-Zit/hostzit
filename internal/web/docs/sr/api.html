@@ -9,7 +9,7 @@
   <li>JSON, vreme u RFC 3339 UTC; liste sa <code>?limit=</code> i <code>?cursor=</code>, odgovor <code>{"items": […], "next_cursor": "…"}</code>.</li>
   <li>Greške: <code>{"error": {"code": "invalid", "message": "…", "field": "domain"}}</code>.</li>
   <li><code>Idempotency-Key</code> uz POST: ponovljen zahtev vraća prvi odgovor (24 sata).</li>
-  <li>Spori poslovi odgovaraju sa <code>202</code> i <code>job_id</code>; pratite ih na <code>GET /api/v1/jobs/{id}</code>.</li>
+  <li>Spori poslovi odgovaraju sa <code>202</code> i <code>job_id</code>; pratite ih na <code>GET /api/v1/jobs/{id}</code>. Kada je uključeno odobrenje u četiri oka, <code>terminate</code> umesto toga odgovara sa <code>202</code> i <code>{"approval_id", "status": "pending_approval"}</code>: drugi administrator ga odobrava u <b>Odobrenjima</b> (novi isti zahtev u međuvremenu: <code>409</code>).</li>
   <li><code>{id}</code> je UUID korisnika, <code>ext:</code> + vaš id, ili ime naloga.</li>
 </ul>
 

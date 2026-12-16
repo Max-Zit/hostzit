@@ -510,6 +510,19 @@ func (s *Server) apiCustomerStatus(status string) http.HandlerFunc {
 			apiError(w, http.StatusConflict, "conflict", "the customer is terminated")
 			return
 		}
+		// With four-eyes on, terminating waits for a second administrator
+		// here too, like in the admin panel: purging can follow the
+		// termination after the grace days, so one token must not do it.
+		if status == store.StatusTerminated && s.fourEyes(r.Context()) {
+			a, err := s.requestApproval(r, "customer.terminate", "customer:"+c.Username, "Terminate the customer "+c.Username,
+				map[string]string{"customer": strconv.FormatInt(c.ID, 10), "reason": in.Reason})
+			if err != nil {
+				apiError(w, http.StatusConflict, "conflict", storeErr(err))
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]any{"approval_id": a.ID, "status": "pending_approval"})
+			return
+		}
 		by := apiActor(r)
 		j, err := s.runJob("customer."+status, &c.ID, c.Username, func(ctx context.Context) error {
 			err := s.setStatus(ctx, by, c, status, in.Reason)
