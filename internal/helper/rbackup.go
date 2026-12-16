@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/max-zit/hostzit/internal/hosting"
@@ -40,6 +41,9 @@ const (
 )
 
 var snapIDRE = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+
+// rbackupInitMu serialises rbackupInit (restic.pass is made only once).
+var rbackupInitMu sync.Mutex
 
 var (
 	sftpUserRE = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
@@ -154,6 +158,12 @@ type rbDestArgs struct {
 // rbackupInit prepares restic (package, password, SSH key) and creates the
 // repository when it does not exist yet.
 func (h *Helper) rbackupInit(ctx context.Context, a rbDestArgs) (any, error) {
+	// one at a time: rbackup.init runs without the configuration lock (it
+	// waits on the network) and also starts from rbackup.run; two at once
+	// both found no password, and the second overwrote the one the first
+	// had already created the repository with
+	rbackupInitMu.Lock()
+	defer rbackupInitMu.Unlock()
 	if !h.Sys.Exists("/usr/bin/restic") {
 		if out, err := h.apt(ctx, "install", "restic"); err != nil {
 			return nil, userErr("restic could not be installed: " + tail(string(out), 300))
