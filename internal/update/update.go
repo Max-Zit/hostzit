@@ -132,7 +132,16 @@ func Fetch(ctx context.Context, hc *http.Client, source, version string) (*Manif
 		return nil, nil, nil, err
 	}
 	m, err := Verify(raw, sig, TrustedKeys)
-	return m, raw, sig, err
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// A mirror serves one release whatever version is asked for, and an
+	// old signed manifest stays valid forever: the version must be the
+	// one asked for, or a replayed older release would be installed.
+	if version != "" && m.Version != strings.TrimPrefix(version, "v") {
+		return nil, nil, nil, fmt.Errorf("the release source offers version %s, not %s", m.Version, version)
+	}
+	return m, raw, sig, nil
 }
 
 func get(ctx context.Context, hc *http.Client, url string, limit int64) ([]byte, error) {

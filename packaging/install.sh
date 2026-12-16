@@ -241,6 +241,11 @@ else
 		END { printf "REL_VERSION=%s\nPKG=%s\nPKG_SHA=%s\n", ver, pkg, pkgsum }
 	' "$WORK/manifest.json")"
 	case "$REL_VERSION" in *[!0-9.]*|"") echo "the release manifest has no valid version" >&2; exit 1 ;; esac
+	# a mirror serves one release whatever --version asks for, and an old
+	# signed manifest stays valid: install only the version asked for
+	if [ -n "$HZ_VERSION" ] && [ "$REL_VERSION" != "${HZ_VERSION#v}" ]; then
+		echo "the release source offers version $REL_VERSION, not $HZ_VERSION" >&2; exit 1
+	fi
 	case "$PKG" in ""|*/*|*..*) echo "the release has no package for $ARCH" >&2; exit 1 ;; esac
 	curl -fsSL -o "$WORK/$PKG" "$BASE/$PKG"
 	echo "$PKG_SHA  $WORK/$PKG" | sha256sum -c - >/dev/null || { echo "the checksum of $PKG does not match the signed release" >&2; exit 1; }

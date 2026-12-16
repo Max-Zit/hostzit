@@ -79,6 +79,13 @@ func TestFetchAndDownload(t *testing.T) {
 	if err != nil || got.Version != "0.4.0" {
 		t.Fatalf("fetch: %v", err)
 	}
+	// a mirror serves one release: another version than asked is refused
+	if _, _, _, err := Fetch(context.Background(), srv.Client(), srv.URL, "0.5.0"); err == nil {
+		t.Fatal("a mirror's 0.4.0 accepted as 0.5.0")
+	}
+	if got, _, _, err := Fetch(context.Background(), srv.Client(), srv.URL, "0.4.0"); err != nil || got.Version != "0.4.0" {
+		t.Fatalf("fetch 0.4.0: %v", err)
+	}
 	dst := filepath.Join(t.TempDir(), "pkg.deb")
 	if err := Download(context.Background(), srv.Client(), srv.URL, "", got.Files[0], dst); err != nil {
 		t.Fatalf("download: %v", err)
