@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
+	"time"
 )
 
 // A package can require two-factor sign-in of its customers.
@@ -49,5 +51,26 @@ func TestPackageRequires2FA(t *testing.T) {
 		if st != http.StatusSeeOther || loc != c.want {
 			t.Errorf("%s: %d %s, want %s", c.user, st, loc, c.want)
 		}
+	}
+}
+
+// Failed sign-ins of names and addresses that are never tried again leave
+// the memory once their window is over.
+func TestLoginGuardSweeps(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	g := e.srv.guard
+	g.now = func() time.Time { return at }
+	for i := range 50 {
+		g.fail(ctx, "198.51.100."+strconv.Itoa(i+1), "nobody"+strconv.Itoa(i), "test")
+	}
+	if len(g.users) != 50 || len(g.ips) != 50 {
+		t.Fatalf("failures not counted: %d users, %d addresses", len(g.users), len(g.ips))
+	}
+	at = at.Add(time.Duration(DefaultSecurity.WindowMinutes+1) * time.Minute)
+	g.fail(ctx, "203.0.113.9", "someone", "test")
+	if len(g.users) != 1 || len(g.ips) != 1 {
+		t.Fatalf("old failures kept: %d users, %d addresses", len(g.users), len(g.ips))
 	}
 }
