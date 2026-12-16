@@ -119,6 +119,12 @@ func (s *Server) handleRemoteBackupSave(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	if d.Type == "sftp" {
+		if err := helper.ValidSFTPTarget(d.User, d.Host); err != nil {
+			s.redirectErr(w, r, "/settings/remote-backup", "Invalid SFTP server or user.")
+			return
+		}
+	}
 	if d.Endpoint != "" && !strings.HasPrefix(d.Endpoint, "https://") && !strings.HasPrefix(d.Endpoint, "http://") {
 		s.redirectErr(w, r, "/settings/remote-backup", "The address must start with https://")
 		return

@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "恢复到原位置（覆盖当前文件）",
   "Invalid administrator name.": "管理员名称无效。",
   "Invalid name.": "名称无效。",
+  "Invalid SFTP server or user.": "SFTP 服务器或用户无效。",
   "Isolation and security": "隔离与安全",
   "Issuer": "颁发者",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "从 DB-IP 下载（约 9 MB，免费，每月更新）。",

@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "Na svoje mesto (prepisuje trenutne fajlove)",
   "Invalid administrator name.": "Neispravno ime administratora.",
   "Invalid name.": "Neispravno ime.",
+  "Invalid SFTP server or user.": "Neispravan SFTP server ili korisnik.",
   "Isolation and security": "Izolacija i bezbednost",
   "Issuer": "Izdavač (issuer)",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "Preuzima se sa DB-IP (oko 9 MB, besplatna, osvežava se svakog meseca).",

@@ -521,6 +521,7 @@
   "Into its place (overwrites the current files)": "Kendi yerine (mevcut dosyaların üzerine yazar)",
   "Invalid administrator name.": "Geçersiz yönetici adı.",
   "Invalid name.": "Geçersiz ad.",
+  "Invalid SFTP server or user.": "Geçersiz SFTP sunucusu veya kullanıcısı.",
   "Isolation and security": "Yalıtım ve güvenlik",
   "Issuer": "Veren",
   "It is downloaded from DB-IP (about 9 MB, free, updated every month).": "DB-IP'den indirilir (yaklaşık 9 MB, ücretsiz, her ay güncellenir).",

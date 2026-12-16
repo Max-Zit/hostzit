@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path"
@@ -40,6 +41,28 @@ const (
 
 var snapIDRE = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
+var (
+	sftpUserRE = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
+	sftpHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+)
+
+// ValidSFTPTarget checks the user and server of SFTP backups. restic
+// splits sftp.command like a shell and ssh reads a word starting with "-"
+// as an option, so a user or server such as "-oProxyCommand=…" would run
+// a command as root: only plain user names, host names and IP addresses.
+func ValidSFTPTarget(user, host string) error {
+	if !sftpUserRE.MatchString(user) {
+		return userErr("invalid SFTP user (letters, digits, . _ -)")
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() == "" {
+		return nil
+	}
+	if len(host) > 253 || !sftpHostRE.MatchString(host) {
+		return userErr("invalid SFTP server (a host name or an IP address)")
+	}
+	return nil
+}
+
 // resticArgs builds the command (env, repository, password) for a
 // destination; extra are restic's own arguments.
 func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
@@ -57,6 +80,9 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 	case "sftp":
 		if d.Host == "" || d.User == "" {
 			return nil, userErr("enter the SFTP server and user")
+		}
+		if err := ValidSFTPTarget(d.User, d.Host); err != nil {
+			return nil, err
 		}
 		if d.Key == "" {
 			return nil, userErr("backups over SFTP need the key of this server (add it on the backup server)")
