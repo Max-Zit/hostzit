@@ -32,6 +32,29 @@ func (s *Store) SetSetting(ctx context.Context, key string, v any) error {
 	return err
 }
 
+// settingInstanceID names this installation for other products (FullZit
+// tells a reinstalled server from a restored one by it). It lives in the
+// settings table, so the panel backup carries it to a restored server.
+const settingInstanceID = "instance_id"
+
+// InstanceID returns the UUID of this installation and makes it the first
+// time; two callers at once get the same one.
+func (s *Store) InstanceID(ctx context.Context) (string, error) {
+	var id string
+	if err := s.GetSetting(ctx, settingInstanceID, &id); err != nil || id != "" {
+		return id, err
+	}
+	raw, err := json.Marshal(NewUUID())
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO settings(key, value) VALUES($1,$2) ON CONFLICT (key) DO NOTHING`, settingInstanceID, raw); err != nil {
+		return "", err
+	}
+	err = s.GetSetting(ctx, settingInstanceID, &id)
+	return id, err
+}
+
 // DeleteSetting removes a setting.
 func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 	_, err := s.db.Exec(ctx, `DELETE FROM settings WHERE key=$1`, key)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
@@ -30,8 +31,12 @@ type APIToken struct {
 	AllowedIPs []string
 }
 
-// Scopes of API tokens.
-var Scopes = []string{"customers:read", "customers:write", "usage:read", "sso:create", "dns:mail"}
+// Scopes of API tokens. ScopeRead covers every reading call of the billing
+// API (the GETs of customers:read and usage:read) and never a write.
+var Scopes = []string{"customers:read", "customers:write", "usage:read", "sso:create", "dns:mail", ScopeRead}
+
+// ScopeRead is the read-only scope for monitoring (FullZit).
+const ScopeRead = "read"
 
 // HasScope reports whether a token may do something.
 func (t *APIToken) HasScope(sc string) bool {
@@ -82,6 +87,10 @@ const APITokenPrefix = "hzt_"
 
 // ErrBadToken is returned for unknown, expired or disabled tokens.
 var ErrBadToken = errors.New("invalid API token")
+
+// ErrTokenExpired is the ErrBadToken of a token that exists but has
+// expired (errors.Is(err, ErrBadToken) holds for it too).
+var ErrTokenExpired = fmt.Errorf("expired: %w", ErrBadToken)
 
 // ErrTokenAddress: the token is valid but not allowed from this address.
 var ErrTokenAddress = errors.New("the token may not be used from this address")
@@ -187,7 +196,7 @@ func (s *Store) UserByAPIToken(ctx context.Context, token, ip string) (*User, *A
 		return nil, nil, err
 	}
 	if t.ExpiresAt != nil && s.now().After(*t.ExpiresAt) {
-		return nil, nil, ErrBadToken
+		return nil, nil, ErrTokenExpired
 	}
 	if !t.AllowsIP(ip) {
 		return nil, &t, ErrTokenAddress

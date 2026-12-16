@@ -82,11 +82,11 @@ func (s *Server) handleConsoleBackupSave(w http.ResponseWriter, r *http.Request)
 	s.redirect(w, r, "/settings/backup", "Saved. The first backup was made; keep the passphrase in a safe place.")
 }
 
-// consoleBackupNow writes a backup into the data directory and keeps the newest ones.
-func (s *Server) consoleBackupNow(ctx context.Context) (string, error) {
+// makeConsoleBackup writes a backup into the data directory and keeps the newest ones.
+func (s *Server) makeConsoleBackup(ctx context.Context) (string, error) {
 	var cb ConsoleBackupSettings
 	if err := s.store.GetSetting(ctx, settingConsoleBackup, &cb); err != nil || cb.Passphrase == "" {
-		return "", errors.New("no passphrase set")
+		return "", errNoPanelBackupPass
 	}
 	pass, err := s.store.OpenSecret("console.backup", cb.Passphrase)
 	if err != nil {
@@ -137,4 +137,53 @@ func (s *Server) handleConsoleBackupDownload(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.audit(r, "backup.console.download", "settings", "panel backup downloaded")
+}
+
+const settingConsoleBackupState = "console_backup_state"
+
+// errNoPanelBackupPass: nightly panel backups are not switched on.
+var errNoPanelBackupPass = errors.New("no passphrase set")
+
+// ConsoleBackupState is the outcome of the last panel backups (for the API).
+type ConsoleBackupState struct {
+	LastTry time.Time  `json:"last_try"`
+	LastOK  *time.Time `json:"last_ok,omitempty"`
+	Error   string     `json:"error,omitempty"`
+}
+
+// consoleBackupNow makes a panel backup and notes how it went.
+func (s *Server) consoleBackupNow(ctx context.Context) (string, error) {
+	name, err := s.makeConsoleBackup(ctx)
+	if errors.Is(err, errNoPanelBackupPass) {
+		return name, err
+	}
+	st := s.consoleBackupState(ctx)
+	st.LastTry, st.Error = s.now().UTC(), ""
+	if err != nil {
+		st.Error = storeErr(err)
+	} else {
+		t := st.LastTry
+		st.LastOK = &t
+	}
+	if serr := s.store.SetSetting(ctx, settingConsoleBackupState, st); serr != nil {
+		s.log.Warn("save panel backup state", "err", serr)
+	}
+	return name, err
+}
+
+// consoleBackupState is the stored outcome; a server that made backups
+// before it was kept takes the time of its newest backup file.
+func (s *Server) consoleBackupState(ctx context.Context) ConsoleBackupState {
+	var st ConsoleBackupState
+	_ = s.store.GetSetting(ctx, settingConsoleBackupState, &st)
+	if st.LastOK == nil {
+		ents, _ := os.ReadDir(s.consoleBackupDir())
+		for _, e := range ents {
+			if fi, err := e.Info(); err == nil && strings.HasSuffix(e.Name(), ".hzb") && (st.LastOK == nil || fi.ModTime().After(*st.LastOK)) {
+				t := fi.ModTime().UTC()
+				st.LastOK = &t
+			}
+		}
+	}
+	return st
 }
