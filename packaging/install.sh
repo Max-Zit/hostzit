@@ -198,8 +198,20 @@ else
 fi
 
 say "WP-CLI"
+# A pinned release, checked against its published SHA-512: the file runs
+# for every account and in the helper's version probe (build-iso.sh reads
+# these two lines too).
+WP_CLI_VERSION=3.0.1
+WP_CLI_SHA512=1483f4d6e463633adf961044b8dee3d231e74a5b44351cc37705ae42d48314262bd8f026218347211fab8b515d270f678d9665b97359de90c050403c70b6b66d
 if [ ! -x /usr/local/bin/wp ]; then
-	curl -fsSL -o /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar && chmod 755 /usr/local/bin/wp || echo "WARNING: WP-CLI could not be downloaded"
+	wpf=$(mktemp)
+	if curl -fsSL -o "$wpf" "https://github.com/wp-cli/wp-cli/releases/download/v$WP_CLI_VERSION/wp-cli-$WP_CLI_VERSION.phar" &&
+		echo "$WP_CLI_SHA512  $wpf" | sha512sum -c - >/dev/null 2>&1; then
+		install -m 0755 "$wpf" /usr/local/bin/wp
+	else
+		echo "WARNING: WP-CLI could not be downloaded or its checksum does not match"
+	fi
+	rm -f "$wpf"
 fi
 
 say "HostZit programs"

@@ -44,7 +44,11 @@ mkdir "$tmp/cd/hostzit"
 cp "$pkg" "$src/../install.sh" "$src/appliance-install.sh" "$src/hostzit-firstboot" "$src/hostzit-firstboot.service" "$src/hostzit-appliance-boot" "$src/hostzit-appliance-boot.service" \
     "$src/hostzit-setup" "$src/hostzit-menu.sh" "$src/sudoers-hostzit-setup" "$src/sshd-hostzit-appliance.conf" "$src/SOURCE-CODE.txt" "$tmp/cd/hostzit/"
 # WP-CLI, so the appliance needs no download at its first start.
-wget -q -O "$tmp/cd/hostzit/wp-cli.phar" https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+# The release and SHA-512 pinned in install.sh.
+wpv=$(sed -n 's/^WP_CLI_VERSION=//p' "$src/../install.sh")
+wps=$(sed -n 's/^WP_CLI_SHA512=//p' "$src/../install.sh")
+wget -q -O "$tmp/cd/hostzit/wp-cli.phar" "https://github.com/wp-cli/wp-cli/releases/download/v$wpv/wp-cli-$wpv.phar"
+echo "$wps  $tmp/cd/hostzit/wp-cli.phar" | sha512sum -c - >/dev/null || { echo "the WP-CLI download does not match its checksum" >&2; exit 1; }
 cp "$src/SOURCE-CODE.txt" "$tmp/cd/"
 cp "$src/preseed.cfg" "$tmp/preseed.cfg"
 if [ "${IMAGE:-0}" = 1 ]; then

@@ -164,7 +164,8 @@ func (h *Helper) info(ctx context.Context, _ struct{}) (any, error) {
 		}
 		in.Programs[name] = v
 	}
-	probe := map[string][]string{"wp-cli": {"/usr/local/bin/wp", "--allow-root", "cli", "version"}}
+	// WP-CLI runs as nobody: the helper never executes the phar as root.
+	probe := map[string][]string{"wp-cli": {"runuser", "-u", "nobody", "--", "/usr/local/bin/wp", "cli", "version"}}
 	for name, argv := range probe {
 		out, err := h.Sys.Run(ctx, nil, argv[0], argv[1:]...)
 		v := verRE.FindString(string(out))
