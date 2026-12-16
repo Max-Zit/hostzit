@@ -152,21 +152,20 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	if err != nil || rel == "" || !strings.HasSuffix(rel, ".sql") {
 		return nil, userErr("invalid SQL file")
 	}
-	user := a.Account + "_hzimp"
-	pw := auth.RandomToken(24)
-	if _, err := h.dbUser(ctx, dbUserArgs{Account: a.Account, User: user, Password: pw, Databases: []string{a.DB}, MaxConn: 5}); err != nil {
+	uid, ok := h.lookupID(ctx, "passwd", a.Account)
+	if !ok {
+		return nil, userErr("no such account")
+	}
+	// the one-request user of the database manager (hzq_<account>_<random>,
+	// made with CREATE USER): a fixed name such as <account>_hzimp could be
+	// a user of the customer, which the import took over and then dropped
+	_, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, uid, []string{a.DB})
+	if err != nil {
 		return nil, err
 	}
-	defer func() { _, _ = h.dbUserDrop(ctx, dbUserRef{Account: a.Account, User: user}) }()
-	cnf := "[client]\nuser=" + user + "\npassword=" + pw + "\nsocket=/run/mysqld/mysqld.sock\n"
-	cnfName := randomName(".hzimp-", ".cnf")
-	if _, err := h.files(ctx, filesArgs{Account: a.Account, Req: WorkerReq{Op: "write", Path: cnfName, Data: []byte(cnf)}}); err != nil {
-		return nil, err
-	}
+	defer cleanup()
 	home := hosting.HomeDir(a.Account)
-	defer func() { _, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-f", home+"/"+cnfName) }()
-	_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/chmod", "600", home+"/"+cnfName)
-	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-extra-file="+home+"/"+cnfName, a.DB, "-e", "source "+home+"/"+rel)
+	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-extra-file=/tmp/"+cnf, a.DB, "-e", "source "+home+"/"+rel)
 	if err != nil {
 		return nil, userErr("import failed: " + tail(string(out)+" "+err.Error(), 400))
 	}

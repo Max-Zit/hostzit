@@ -572,3 +572,21 @@ func TestTransferChecks(t *testing.T) {
 		t.Fatal("names")
 	}
 }
+
+// The import uses a one-request user with a random name made by CREATE
+// USER: the fixed <account>_hzimp could be a user of the customer, which
+// was taken over (new password, rights revoked) and dropped afterwards.
+func TestDBImportTempUser(t *testing.T) {
+	h, fr, root, _ := newTest(t)
+	fr.users["passwd:shop"] = "shop:x:1000005:1000005::/home/shop:/bin/bash"
+	_ = os.MkdirAll(filepath.Join(root, "var/lib/hostzit/cages/shop/.hz"), 0o755)
+	if r := call(t, h, "db.import", dbImportArgs{Account: "shop", DB: "shop_wp", File: "dump.sql"}); !r.OK {
+		t.Fatalf("import: %+v", r)
+	}
+	if fr.has("shop_hzimp") || fr.has("CREATE USER IF NOT EXISTS") {
+		t.Fatalf("fixed or reused user: %v", fr.calls)
+	}
+	if !fr.has("CREATE USER 'hzq_shop_") || !fr.has("DROP USER IF EXISTS 'hzq_shop_") || !fr.has("-- /usr/bin/mariadb --defaults-extra-file=/tmp/.hzq-") {
+		t.Fatalf("calls %v", fr.calls)
+	}
+}
