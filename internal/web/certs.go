@@ -235,7 +235,9 @@ func (s *Server) issueCert(ctx context.Context, hs HostingSettings, x *store.Sit
 		return err
 	}
 	x.CertStatus = "ok"
-	if err := s.applySite(ctx, "system", x, false); err != nil {
+	// the site as it is NOW, under the account lock: the order took a while
+	// and the customer may have saved the site (or deleted it) meanwhile
+	if err := s.reapplySite(ctx, "system", x, func(*store.Site) bool { return true }); err != nil {
 		return err
 	}
 	_ = s.store.Audit(ctx, "system", "local", "cert.issue", "site:"+x.Domain, "certificate for "+strings.Join(names, ", ")+" until "+na.Format("2006-01-02"))
