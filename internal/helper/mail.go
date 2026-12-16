@@ -318,12 +318,16 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 	envFile, emlFile := dir+"/"+id+".json", dir+"/"+id+".eml"
 	b, err := m.h.Sys.ReadAccountFile(envFile, maxEnvelope)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, ErrRefusedFile):
 			// a link, a FIFO, a file of someone else: never sent, removed
 			// (Remove takes the link itself, not what it points to)
 			m.h.logf("mail from %s refused: %v", account, err)
 			_ = m.h.Sys.Remove(envFile)
 			_ = m.h.Sys.Remove(emlFile)
+		case !errors.Is(err, os.ErrNotExist):
+			// EMFILE, EIO …: the mail waits for the next round
+			m.h.logf("mail from %s waits: %v", account, err)
 		}
 		return
 	}
@@ -337,11 +341,16 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 	}
 	msg, err := m.h.Sys.ReadAccountFile(emlFile, MaxMessage)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, ErrRefusedFile):
 			m.h.logf("mail from %s refused: %v", account, err)
 			_ = m.h.Sys.Remove(emlFile)
+			_ = m.h.Sys.Remove(envFile)
+		case errors.Is(err, os.ErrNotExist):
+			_ = m.h.Sys.Remove(envFile)
+		default:
+			m.h.logf("mail from %s waits: %v", account, err)
 		}
-		_ = m.h.Sys.Remove(envFile)
 		return
 	}
 	// the route: the relay of the account's EmailZit, else the server's own

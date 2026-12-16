@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,5 +68,51 @@ func TestMailerRefusesLinkedMessage(t *testing.T) {
 	}
 	if f.all() != "" {
 		t.Fatal("linked message sent")
+	}
+}
+
+// Envelopes of waiting mail that an earlier helper rewrote as root are
+// still read (one link); a hard link to a root file and someone else's
+// file are not.
+func TestAccountFileOwner(t *testing.T) {
+	for _, c := range []struct {
+		owner, dir int
+		links      uint64
+		want       bool
+	}{
+		{1001, 1001, 1, true},  // the account's own file
+		{1001, 1001, 2, true},  // the account's own file, linked by itself
+		{0, 1001, 1, true},     // envelope rewritten by an earlier helper
+		{0, 1001, 2, false},    // hard link to a root file
+		{1002, 1001, 1, false}, // another account's file
+		{0, 0, 2, false},
+	} {
+		if got := accountFileOwner(c.owner, c.dir, c.links); got != c.want {
+			t.Errorf("owner %d dir %d links %d: %v, want %v", c.owner, c.dir, c.links, got, c.want)
+		}
+	}
+}
+
+// transientSys fails reading spool files with a passing error (EMFILE …).
+type transientSys struct{ System }
+
+func (transientSys) ReadAccountFile(string, int64) ([]byte, error) {
+	return nil, errors.New("too many open files")
+}
+
+// A passing read error leaves the mail for the next round; only a refused
+// file is removed.
+func TestMailerKeepsMailOnTransientError(t *testing.T) {
+	h, _, root, _ := newTest(t)
+	f := newFakeMX(t)
+	useFakeMX(t, f)
+	queueMail(t, root, "shop1", "t1", queued{To: []string{"a@example.test"}}, "x")
+	h.Sys = transientSys{h.Sys}
+	m := &mailer{h: h, sent: map[string][]time.Time{}}
+	m.deliver(t.Context(), RelayConfig{Mode: "direct"}, "shop1", SpoolRoot+"/shop1", "t1")
+	for _, n := range []string{"t1.json", "t1.eml"} {
+		if _, err := os.Stat(filepath.Join(root, "var/spool/hostzit/shop1", n)); err != nil {
+			t.Fatalf("%s removed after a passing error: %v", n, err)
+		}
 	}
 }

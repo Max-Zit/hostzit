@@ -132,7 +132,12 @@ func (o *OS) ReadFile(path string) ([]byte, error) { return os.ReadFile(o.p(path
 // file, a hard link to a root file the same, and a FIFO or /dev/zero would
 // hang the helper or fill its memory. So the file is opened without
 // following a link and without waiting, and must be a regular file of the
-// folder's owner (the account) and not larger than max.
+// folder's owner (the account) and not larger than max. A root-owned file
+// with a single link is read too: earlier helpers rewrote the envelopes of
+// waiting mail as root, and an account cannot put such a file into its
+// spool (a hard link has more links; a rename into it crosses the cage's
+// mount). Refusals wrap ErrRefusedFile; any other error is transient and
+// the caller leaves the files for the next round.
 func (o *OS) ReadAccountFile(path string, max int64) ([]byte, error) {
 	full := o.p(path)
 	dir, err := os.Lstat(filepath.Dir(full))
@@ -140,10 +145,13 @@ func (o *OS) ReadAccountFile(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if !dir.IsDir() {
-		return nil, fmt.Errorf("%s: the folder is not a directory", path)
+		return nil, fmt.Errorf("%s: the folder is not a directory: %w", path, ErrRefusedFile)
 	}
 	f, err := os.OpenFile(full, os.O_RDONLY|noFollowFile|noBlockFile, 0) // #nosec G304 -- checked below: regular file of the folder's owner
 	if err != nil {
+		if refusedOpen(err) {
+			return nil, fmt.Errorf("%w: %w", ErrRefusedFile, err)
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -152,15 +160,16 @@ func (o *OS) ReadAccountFile(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file: %w", path, ErrRefusedFile)
 	}
 	if st.Size() > max {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
+		return nil, fmt.Errorf("%s is larger than %d bytes: %w", path, max, ErrRefusedFile)
 	}
 	if owner, ok := fileOwner(st); ok {
 		dirOwner, _ := fileOwner(dir)
-		if owner != dirOwner || (o.Root == "" && owner == 0) {
-			return nil, fmt.Errorf("%s does not belong to the owner of its folder", path)
+		links, _ := fileLinks(st)
+		if !accountFileOwner(owner, dirOwner, links) {
+			return nil, fmt.Errorf("%s does not belong to the owner of its folder: %w", path, ErrRefusedFile)
 		}
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
@@ -168,9 +177,24 @@ func (o *OS) ReadAccountFile(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > max {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
+		return nil, fmt.Errorf("%s is larger than %d bytes: %w", path, max, ErrRefusedFile)
 	}
 	return b, nil
+}
+
+// ErrRefusedFile marks a spool file ReadAccountFile never reads (a link, a
+// FIFO or socket, someone else's file, too large): the caller removes it.
+var ErrRefusedFile = errors.New("refused spool file")
+
+// accountFileOwner: a spool file is read when it belongs to the account
+// (the folder's owner, not root), or when root wrote it (envelopes of
+// earlier helpers) and it has a single link, so it is no hard link to a
+// root file elsewhere.
+func accountFileOwner(owner, dirOwner int, links uint64) bool {
+	if owner == 0 {
+		return links == 1
+	}
+	return owner == dirOwner
 }
 
 func (o *OS) Remove(path string) error {
