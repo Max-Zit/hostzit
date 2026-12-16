@@ -486,18 +486,42 @@ func TestDBQuery(t *testing.T) {
 	if err != nil || len(sets) != 2 || len(sets[0].Rows) != 2 || sets[0].Columns[1] != "name" || *sets[0].Rows[0][1] != "a & b" || sets[0].Rows[1][1] != nil {
 		t.Fatalf("sets %+v err %v", sets, err)
 	}
-	h, fr, _, _ := newTest(t)
+	h, fr, root, _ := newTest(t)
 	if r := call(t, h, "db.query", dbQueryArgs{Account: "shop", DBs: []string{"shop_wp"}, DB: "other_wp", SQL: "SELECT 1"}); r.OK {
 		t.Fatal("query in a database of another account")
 	}
 	if r := call(t, h, "db.query", dbQueryArgs{Account: "shop", DBs: []string{"other_wp"}, SQL: "SELECT 1"}); r.OK {
 		t.Fatal("grant on a database of another account")
 	}
+	fr.users["passwd:shop"] = "shop:x:1000005:1000005::/home/shop:/bin/bash"
+	_ = os.MkdirAll(filepath.Join(root, "var/lib/hostzit/cages/shop/.hz"), 0o755)
 	if r := call(t, h, "db.query", dbQueryArgs{Account: "shop", DBs: []string{"shop_wp"}, DB: "shop_wp", SQL: "SELECT 1"}); !r.OK {
 		t.Fatalf("query: %+v", r)
 	}
 	if !fr.has("GRANT ALL PRIVILEGES ON `shop\\_wp`.* TO 'hzq_shop_") || !fr.has("DROP USER IF EXISTS 'hzq_shop_") {
 		t.Fatalf("temporary user not made and dropped: %v", fr.calls)
+	}
+	// the client runs as the account in its cage and in sandbox mode (the
+	// SQL may hold client commands such as \! or source), never as root
+	var client string
+	for _, c := range fr.calls {
+		if strings.Contains(c, "/usr/bin/mariadb") {
+			client = c
+		}
+		if strings.HasPrefix(c, "mariadb ") && strings.Contains(c, "--xml") {
+			t.Fatalf("the client ran as root: %q", c)
+		}
+	}
+	if !strings.HasPrefix(client, "systemd-run ") || !strings.Contains(client, "-p User=shop") || !strings.Contains(client, "RootDirectory=/var/lib/hostzit/cages/shop") ||
+		!strings.Contains(client, "-- /usr/bin/mariadb --defaults-extra-file=/tmp/.hzq-") || !strings.Contains(client, " --sandbox ") || !strings.Contains(client, "--database=shop_wp") {
+		t.Fatalf("client command %q", client)
+	}
+	// the option file is gone afterwards
+	if ents, _ := os.ReadDir(filepath.Join(root, "var/lib/hostzit/tmp/shop")); len(ents) != 0 {
+		t.Fatalf("option file left: %v", ents)
+	}
+	if strings.Contains(strings.Join(fr.stdin, "\n"), "password=") {
+		t.Fatal("password on the client's input")
 	}
 }
 
