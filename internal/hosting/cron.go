@@ -89,7 +89,7 @@ func OnCalendar(cron string) (string, error) {
 
 // OnCalendars converts a cron schedule into systemd calendar expressions.
 // cron runs a job when the day of the month OR the weekday matches if both
-// are restricted (neither starts with *), but one systemd expression needs
+// are restricted (neither starts with *, also not */2), but one systemd expression needs
 // both: that case becomes two expressions (the timer fires on either).
 func OnCalendars(cron string) ([]string, error) {
 	cron = strings.TrimSpace(cron)
@@ -124,7 +124,9 @@ func OnCalendars(cron string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(f[2], "*") {
+	// as in cron: either field starting with * (also */2) makes it "both";
+	// only two restricted fields run on either
+	if !strings.HasPrefix(f[2], "*") && !strings.HasPrefix(f[4], "*") {
 		return []string{"*-" + mon + "-" + dom + at, dow + " *-" + mon + "-*" + at}, nil
 	}
 	return []string{dow + " *-" + mon + "-" + dom + at}, nil

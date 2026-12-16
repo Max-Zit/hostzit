@@ -527,3 +527,19 @@ func TestStoredPercentPathsApply(t *testing.T) {
 		t.Error("plain input path refused")
 	}
 }
+
+// cron: a field starting with * (also */2) is no restriction for the
+// "either" rule. Steps over weekdays are refused (systemd has none), so a
+// weekday */2 never reaches that rule; a day of month */2 with a weekday
+// runs on days that match both.
+func TestOnCalendarsStarFields(t *testing.T) {
+	if _, err := OnCalendars("0 4 1 * */2"); err == nil || !strings.Contains(err.Error(), "weekdays") {
+		t.Fatalf("weekday step: %v", err)
+	}
+	if got, err := OnCalendars("0 4 */2 * 1"); err != nil || len(got) != 1 || got[0] != "Mon *-*-1/2 4:0:00" {
+		t.Fatalf("day step and weekday: %q %v", got, err)
+	}
+	if got, err := OnCalendars("0 4 1 * 1"); err != nil || len(got) != 2 {
+		t.Fatalf("both restricted: %q %v", got, err)
+	}
+}
