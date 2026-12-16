@@ -676,6 +676,15 @@ func (s *Server) handleEmailZitPair(w http.ResponseWriter, r *http.Request) {
 	case st == http.StatusTooManyRequests:
 		fail("Too many attempts. Wait a minute and make a new code in EmailZit.")
 		return
+	// EmailZit 0.14+: an ordinary code never takes over an existing link
+	// (it could widen that link's customers); linking again needs the code
+	// "Pair again" makes for that one link
+	case st == http.StatusConflict && ezErrorCode(b) == "already_linked":
+		fail("This HostZit is already linked to that EmailZit. To link it again, make the code with Pair again on this server's link in EmailZit (Settings → HostZit).")
+		return
+	case st == http.StatusConflict && ezErrorCode(b) == "wrong_server":
+		fail("This code was made in EmailZit to link another HostZit again. Make a new code there for this server.")
+		return
 	case st != http.StatusCreated && st != http.StatusOK:
 		fail(translate(s.lang(r, userFrom(r)), "EmailZit refused the pairing (%d %s).", st, ezErrorCode(b)))
 		return
