@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/max-zit/hostzit/internal/store"
 )
@@ -166,4 +167,57 @@ func TestStagingFailureCleansUp(t *testing.T) {
 	if sc.called("site.delete") == 0 || sc.has("site.delete", "remove_files") {
 		t.Fatalf("an older folder was removed (or the site kept): %d", sc.called("site.delete"))
 	}
+}
+
+// W7: an expiring certificate is a failed renewal (event) only when HostZit
+// renews it itself; an uploaded one gives no event.
+func TestExpiringUploadedCertNoEvent(t *testing.T) {
+	e, _, c := apiFixture(t)
+	ctx := context.Background()
+	sites, _ := e.st.Sites(ctx, c.ID)
+	x := sites[0]
+	x.AutoTLS = false
+	if err := e.st.SaveSite(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	soon := time.Now().Add(5 * 24 * time.Hour)
+	if err := e.st.SetCert(ctx, x.ID, "ok", "", &soon, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.checkNotices(ctx)
+	if l, _ := e.st.Events(ctx, 0, 50); len(l) != 0 {
+		t.Fatalf("event for an uploaded certificate: %+v", l[0])
+	}
+	x, _ = e.st.SiteByID(ctx, x.ID)
+	x.AutoTLS = true
+	if err := e.st.SaveSite(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.checkNotices(ctx)
+	if l, _ := e.st.Events(ctx, 0, 50); len(l) != 1 || l[0].Kind != "cert.renew_failed" {
+		t.Fatalf("events: %+v", l)
+	}
+}
+
+// overNewLimits does not ask on a dedicated server (no package limits there).
+func TestPackageLowerDedicatedNoQuestion(t *testing.T) {
+	e, a, c, _ := logicEnv(t)
+	ctx := context.Background()
+	hs := e.srv.hostingSettings(ctx)
+	hs.Mode = "dedicated"
+	if err := e.st.SetSetting(ctx, settingHosting, hs); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddUsage(ctx, c.ID, store.UsageSample{At: time.Now(), DiskKB: 600 * 1024}); err != nil {
+		t.Fatal(err)
+	}
+	f := url.Values{}
+	for k, v := range pkgForm {
+		f[k] = v
+	}
+	f.Set("disk_mb", "500")
+	if st, body, _ := a.post("/packages/1", f); st != http.StatusSeeOther {
+		t.Fatalf("asked on a dedicated server: %d %s", st, firstLine(body))
+	}
+	e.srv.Wait()
 }

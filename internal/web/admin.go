@@ -511,7 +511,8 @@ func (s *Server) handlePackageSave(w http.ResponseWriter, r *http.Request) {
 	// a lower limit than customers on the package already use: the
 	// administrator sees who is above it and confirms first (a disk limit
 	// below the use stops the account's websites from writing at once)
-	if p.ID != 0 && r.FormValue("confirm_over") == "" {
+	// (not on a dedicated server: its account gets no package limits)
+	if p.ID != 0 && r.FormValue("confirm_over") == "" && s.hostingSettings(r.Context()).Mode != "dedicated" {
 		if old, err := s.store.PackageByID(r.Context(), p.ID); err == nil {
 			if over := s.overNewLimits(r.Context(), s.lang(r, userFrom(r)), old, p); len(over) > 0 {
 				pg := formPage()

@@ -57,7 +57,7 @@ GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200)
  ],
  "next_after": 43, "has_more": false}</pre>
 <ul>
-  <li><code>cert.renew_failed</code>: besplatni sertifikat nije mogao da se izda (više od dan posle dodavanja sajta) ili se ne obnavlja 10 dana pre isteka; <code>domain</code> i <code>reason</code>, jedno od <code>dns</code>, <code>caa</code>, <code>rate_limited</code>, <code>unauthorized</code>, <code>connection</code>, <code>timeout</code>, <code>other</code>, <code>unknown</code>. Tekst greške izdavaoca sertifikata se ne prenosi; ima ga <code>last_renew_error</code> sajta.</li>
+  <li><code>cert.renew_failed</code>: besplatni sertifikat nije mogao da se izda (više od dan posle dodavanja sajta) ili se ne obnavlja 10 dana pre isteka (samo sertifikati koje HostZit sam pribavlja i obnavlja; otpremljeni sertifikat kome ističe rok ne daje događaj, samo obaveštenje administratoru); <code>domain</code> i <code>reason</code>, jedno od <code>dns</code>, <code>caa</code>, <code>rate_limited</code>, <code>unauthorized</code>, <code>connection</code>, <code>timeout</code>, <code>other</code>, <code>unknown</code>. Tekst greške izdavaoca sertifikata se ne prenosi; ima ga <code>last_renew_error</code> sajta.</li>
   <li><code>malware.found</code>: provera na maliciozni kod našla je zaražene fajlove u nalogu; samo koliko (<code>files</code>), nikada koji su.</li>
   <li><code>service.down</code>: servis servera (<code>nginx</code>, <code>mariadb</code>, <code>postgresql</code>, <code>pdns</code>, <code>ssh</code>) ne radi.</li>
 </ul>
