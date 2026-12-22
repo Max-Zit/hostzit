@@ -323,10 +323,24 @@ func (h *Helper) certInstall(_ context.Context, a certArgs) (any, error) {
 		return nil, err
 	}
 	defer unlock()
+	// each file is replaced atomically; when the chain cannot be written
+	// after the key, the old key comes back (or the new one goes), so the
+	// folder never holds a key and a chain that do not belong together
+	// (nginx would refuse the whole configuration)
+	oldKey, keyErr := h.Sys.ReadFile(cert + "/privkey.pem")
 	if err := h.Sys.WriteFile(cert+"/privkey.pem", []byte(a.Key), 0o600, 0, 0); err != nil {
 		return nil, err
 	}
 	if err := h.Sys.WriteFile(cert+"/fullchain.pem", []byte(a.FullChain), 0o644, 0, 0); err != nil {
+		var undo error
+		if keyErr == nil {
+			undo = h.Sys.WriteFile(cert+"/privkey.pem", oldKey, 0o600, 0, 0)
+		} else {
+			undo = h.Sys.Remove(cert + "/privkey.pem")
+		}
+		if undo != nil {
+			return nil, fmt.Errorf("%w (putting the old key back failed too: %v)", err, undo)
+		}
 		return nil, err
 	}
 	return map[string]any{"not_after": leaf.NotAfter, "names": leaf.DNSNames}, nil

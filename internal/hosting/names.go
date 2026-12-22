@@ -39,6 +39,46 @@ var reservedAccounts = map[string]bool{
 	"hzq": true,
 }
 
+// systemUsers are the users and groups common Debian packages create for
+// their services. A new account may not take one of these names: when the
+// package is installed later, its postinst finds the user and keeps it,
+// and the service would run as the hosting account (or the account would
+// share a group with the service). Names with a hyphen or an underscore
+// (www-data, debian-*, systemd-*, _apt) never pass accountRE. Existing
+// accounts with such a name keep working (ValidAccount); only creating one
+// is refused (ValidNewAccount).
+var systemUsers = map[string]bool{
+	// mail and spam filtering
+	"clamav": true, "redis": true, "opendkim": true, "opendmarc": true, "spamd": true, "amavis": true, "rspamd": true, "postgrey": true,
+	"policyd": true, "sasl": true, "postdrop": true, "dovenull": true, "exim": true, "smmsp": true, "smmta": true, "courier": true,
+	"cyrus": true, "opensmtpd": true, "sympa": true,
+	// DNS, caches, databases, web servers
+	"unbound": true, "bind": true, "named": true, "dnsmasq": true, "memcache": true, "valkey": true, "mongodb": true,
+	"elasticsearch": true, "opensearch": true, "rabbitmq": true, "lighttpd": true, "caddy": true, "haproxy": true, "varnish": true,
+	"varnishlog": true, "squid": true, "pgbouncer": true,
+	// system services and groups of a Debian base system
+	"polkitd": true, "syslog": true, "tss": true, "uuidd": true, "tcpdump": true, "avahi": true, "ntp": true, "ntpsec": true,
+	"chrony": true, "statd": true, "rtkit": true, "usbmux": true, "fwupd": true, "kvm": true, "docker": true, "lxd": true, "adm": true,
+	"tty": true, "disk": true, "kmem": true, "dialout": true, "fax": true, "voice": true, "cdrom": true, "floppy": true, "tape": true,
+	"sudo": true, "audio": true, "dip": true, "src": true, "plugdev": true, "input": true, "sgx": true, "render": true, "utmp": true,
+	"video": true, "netdev": true, "crontab": true, "ssh": true, "fail2ban": true, "landscape": true, "pollinate": true,
+	// tools that run as their own user
+	"git": true, "gitlab": true, "gitea": true, "jenkins": true, "zabbix": true, "nagios": true, "prometheus": true, "grafana": true,
+	"restic": true, "borg": true, "certbot": true,
+}
+
+// ValidNewAccount checks the name of an account that is being created:
+// ValidAccount plus the names of common system users.
+func ValidNewAccount(name string) error {
+	if err := ValidAccount(name); err != nil {
+		return err
+	}
+	if systemUsers[name] {
+		return fmt.Errorf("the account name %q is reserved: system packages use it", name)
+	}
+	return nil
+}
+
 // ValidAccount checks an account (Linux user) name.
 func ValidAccount(name string) error {
 	if !accountRE.MatchString(name) {

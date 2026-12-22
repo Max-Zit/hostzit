@@ -187,6 +187,46 @@ func lockCopy(account string) func() {
 	return mu.Unlock
 }
 
+// staleCopyRE matches the side folders of siteCopy: <folder>.hz-new-<12 hex>
+// (a copy being built) and <folder>.hz-old-<12 hex> (the folder it replaces).
+var staleCopyRE = regexp.MustCompile(`^(.+)\.hz-(new|old)-[0-9a-f]{12}$`)
+
+// cleanStaleCopies removes what a site.copy that was killed half way (a
+// helper crash, a restart) left in sites/: the side folders count against
+// the account's disk space. Only those unchanged for an hour go (ctime:
+// cp -a keeps the old mtimes), and only
+// while the account's copy lock is held (no copy of this helper is
+// running). An old folder whose live folder is missing was moved aside
+// just before the crash: it is put back instead. All of it runs as the
+// account inside its cage.
+func (h *Helper) cleanStaleCopies(ctx context.Context, account string) {
+	sites := hosting.HomeDir(account) + "/sites"
+	out, err := h.inCage(ctx, account, nil, "/usr/bin/find", sites, "-mindepth", "1", "-maxdepth", "4",
+		"(", "-name", "*.hz-new-*", "-o", "-name", "*.hz-old-*", ")", "-cmin", "+60", "-prune", "-print0")
+	if err != nil {
+		return
+	}
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" || !strings.HasPrefix(p, sites+"/") || strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
+			continue
+		}
+		m := staleCopyRE.FindStringSubmatch(path.Base(p))
+		if m == nil {
+			continue
+		}
+		live := path.Dir(p) + "/" + m[1]
+		if m[2] == "old" && !h.Sys.Exists(live) {
+			if _, err := h.inCage(ctx, account, nil, "/usr/bin/mv", "-T", "--", p, live); err == nil {
+				h.logf("site.copy of %s: put %s back after an interrupted copy", account, live)
+				continue
+			}
+		}
+		if _, err := h.inCage(ctx, account, nil, "/usr/bin/rm", "-rf", "--", p); err == nil {
+			h.logf("site.copy of %s: removed %s left by an interrupted copy", account, p)
+		}
+	}
+}
+
 // siteCopy replaces the folder To with a copy of From, as the account in
 // its cage; the files named in Keep stay as they were in To. The copy is
 // made next to To first (To.hz-new-<random>) and swapped in only when it
@@ -208,6 +248,7 @@ func (h *Helper) siteCopy(ctx context.Context, a copyArgs) (any, error) {
 	}
 	defer lockCopy(a.Account)()
 	home := hosting.HomeDir(a.Account)
+	h.cleanStaleCopies(ctx, a.Account)
 	var rnd [6]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return nil, err

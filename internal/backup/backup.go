@@ -256,8 +256,8 @@ type RestoreDB func(ctx context.Context, r io.Reader) error
 // files are put back as they were.
 //
 // The command is usually run as root, while dataDir belongs to the service
-// user (hostzit): the staging folder is a new private folder in the system
-// temporary folder, not in dataDir, and the files are written through an
+// user (hostzit): the staging folder is a new private folder on disk next to
+// dataDir (see stagingDir), not in dataDir and not in the tmpfs /tmp, and the files are written through an
 // os.Root of dataDir (nothing can lead outside it), as new files (never
 // through a link) that get the owner of dataDir; folders on the way that
 // are links are refused. The server must not run meanwhile.
@@ -275,7 +275,7 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 	if err != nil || h.Name != databaseName {
 		return nil, errors.New("the backup has no database")
 	}
-	stage, err := os.MkdirTemp("", ".hostzit-restore-")
+	stage, err := stagingDir(dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -347,6 +347,56 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 		return nil, fmt.Errorf("database: %w (the files were put back)", err)
 	}
 	return m, nil
+}
+
+// stagePrefix names Restore's staging folders next to the data folder.
+const stagePrefix = ".hostzit-restore-"
+
+// stagingDir makes Restore's private staging folder on disk, next to
+// dataDir (/var/lib/hostzit/.hostzit-restore-…): the system temporary
+// folder is a small tmpfs on Debian 13, too small for a panel backup. The
+// folder above dataDir must be a real folder that only its owner (root, or
+// the user running the command) can write; the new folder is 0700 and
+// made by this process (never an existing one or a link). Staging folders
+// left by a restore that was killed more than an hour ago are removed.
+// When that folder is not safe or not writable (run as the service user),
+// the system temporary folder is used, as before.
+func stagingDir(dataDir string) (string, error) {
+	parent := filepath.Dir(filepath.Clean(dataDir))
+	st, err := os.Lstat(parent)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s is not a folder", parent)
+	}
+	if err := ownerOnlyDir(st); err != nil {
+		// not a safe place (or not ours): the system temporary folder, as
+		// before
+		return os.MkdirTemp("", stagePrefix)
+	}
+	if old, err := filepath.Glob(filepath.Join(parent, stagePrefix+"*")); err == nil {
+		for _, p := range old {
+			if fi, err := os.Lstat(p); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > time.Hour {
+				_ = os.RemoveAll(p)
+			}
+		}
+	}
+	stage, err := os.MkdirTemp(parent, stagePrefix)
+	if errors.Is(err, fs.ErrPermission) {
+		// run as the service user, who cannot write there
+		return os.MkdirTemp("", stagePrefix)
+	}
+	if err != nil {
+		return "", err
+	}
+	// MkdirTemp made it 0700, as this process's user
+	fi, err := os.Lstat(stage)
+	if err != nil || !fi.IsDir() {
+		_ = os.RemoveAll(stage)
+		return "", fmt.Errorf("the staging folder %s could not be made", stage)
+	}
+	return stage, nil
 }
 
 // placedFile is a file Restore put into dataDir; old: the file it replaced
