@@ -116,13 +116,23 @@ func (h *Helper) wpSnapshot(ctx context.Context, a snapArgs) (any, error) {
 	home := hosting.HomeDir(a.Account)
 	dump := home + "/backups/" + a.Name + ".sql"
 	file := home + "/backups/" + a.Name + ".tar.gz"
+	// a failed step leaves nothing behind in ~/backups (a cut dump or
+	// archive would fill the disk that made it fail), also after the op's
+	// time ran out
+	remove := func(p string) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		_, _ = h.inCage(cctx, a.Account, nil, "/usr/bin/rm", "-f", "--", p)
+	}
 	if out, err := h.inCage(ctx, a.Account, nil, "/usr/local/bin/wp", "--path="+dir, "--no-color", "db", "export", dump); err != nil {
+		remove(dump)
 		return nil, userErr("database export failed: " + tail(string(out)+" "+err.Error(), 400))
 	}
 	rel := strings.TrimPrefix(dir, home+"/")
 	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/tar", "-czf", file, "-C", home, rel, "backups/"+a.Name+".sql")
-	_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-f", dump)
+	remove(dump)
 	if err != nil {
+		remove(file)
 		return nil, userErr("archive failed: " + tail(string(out)+" "+err.Error(), 400))
 	}
 	st, err := h.files(ctx, filesArgs{Account: a.Account, Req: WorkerReq{Op: "stat", Path: "backups/" + a.Name + ".tar.gz"}})

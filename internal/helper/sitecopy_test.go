@@ -120,3 +120,23 @@ func TestSiteCopyRollbackAfterTimeout(t *testing.T) {
 		t.Fatalf("no way back (%d) or clean-up (%d):\n%s", back, gone, strings.Join(fr.calls, "\n"))
 	}
 }
+
+// A snapshot whose archive fails (disk quota) leaves neither the dump nor
+// the cut archive in ~/backups.
+func TestWPSnapshotFailureCleansUp(t *testing.T) {
+	h, fr := copyTest(t)
+	fr.fail["/usr/bin/tar -czf /home/shop/backups/wp-1-x.tar.gz"] = true
+	r := call(t, h, "wp.snapshot", snapArgs{Account: "shop", Path: "sites/shop.test/public", Name: "wp-1-x"})
+	if r.OK {
+		t.Fatal("failed archive reported as done")
+	}
+	if !fr.has("/usr/bin/rm -f -- /home/shop/backups/wp-1-x.tar.gz") || !fr.has("/usr/bin/rm -f -- /home/shop/backups/wp-1-x.sql") {
+		t.Fatalf("leftovers not removed:\n%s", strings.Join(fr.calls, "\n"))
+	}
+	// a failed export removes its cut dump
+	h, fr = copyTest(t)
+	fr.fail["db export"] = true
+	if r := call(t, h, "wp.snapshot", snapArgs{Account: "shop", Path: "sites/shop.test/public", Name: "wp-1-x"}); r.OK || !fr.has("/usr/bin/rm -f -- /home/shop/backups/wp-1-x.sql") || fr.has("/usr/bin/tar") {
+		t.Fatalf("export failure: %+v\n%s", r, strings.Join(fr.calls, "\n"))
+	}
+}

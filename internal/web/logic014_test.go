@@ -257,6 +257,27 @@ func TestAutoSnapshotsPruned(t *testing.T) {
 	if n := sc.called(`files {"account":"shop","req":{"op":"delete","path":"backups/wp-`); n != 3 {
 		t.Fatalf("%d snapshot files deleted, want 3", n)
 	}
+	// before a new automatic snapshot the older ones are pruned to one
+	// fewer than kept: at the disk limit that frees room for it
+	seen := -1
+	sc.fail = func(op, _ string) error {
+		if op == "wp.snapshot" {
+			l, _ := e.st.WPSnapshots(ctx, in.ID)
+			seen = 0
+			for _, x := range l {
+				if x.Auto {
+					seen++
+				}
+			}
+		}
+		return nil
+	}
+	if _, err := e.srv.snapshotWP(ctx, "test", c, in, noteBeforeUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if seen != keepAutoSnapshots-1 {
+		t.Fatalf("%d automatic snapshots while the next was made, want %d", seen, keepAutoSnapshots-1)
+	}
 	// a full disk gives a clear message
 	sc.fail = func(op, _ string) error {
 		if op == "wp.snapshot" {
