@@ -220,17 +220,44 @@ func (h *Helper) mailQueue(_ context.Context, a mailQueueArgs) (any, error) {
 }
 
 // mailer delivers the spools (started by the helper's serve mode).
+//
+// Each account's queue is worked by its own goroutine, at most one per
+// account and at most mailWorkers at once, so one account whose messages
+// go to slow or black-hole servers never holds up the others. A message
+// gets mailMessageTime per try; what is not delivered by then waits for
+// its next try.
 type mailer struct {
 	h    *Helper
 	mu   sync.Mutex
-	sent map[string][]time.Time // account → send times in the last hour
+	sent map[string][]time.Time // account → delivery attempts in the last hour
+	busy map[string]bool        // accounts whose queue is being worked
+	wg   sync.WaitGroup
+	// next: where the next round starts in the account list, so a full
+	// pool does not always serve the same accounts first
+	next int
 }
+
+const (
+	// mailWorkers is how many accounts' queues are worked at once.
+	mailWorkers = 4
+	// mailSessionTime is the most one SMTP session with one server may take.
+	mailSessionTime = 3 * time.Minute
+	// mailTurnTime: a worker stops taking new messages of its account after
+	// this long, so the pool turns to the other accounts; the rest of the
+	// queue goes on in a later round.
+	mailTurnTime = 15 * time.Minute
+)
+
+// mailMessageTime is the most one try of one message may take, all
+// recipients' servers together (a variable for the tests).
+var mailMessageTime = 10 * time.Minute
 
 // RunMailer delivers queued mail until ctx ends.
 func (h *Helper) RunMailer(ctx context.Context) {
 	m := &mailer{h: h, sent: map[string][]time.Time{}}
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
+	defer m.wait()
 	for {
 		select {
 		case <-ctx.Done():
@@ -266,6 +293,8 @@ func (r RelayConfig) mode() string {
 	return "direct"
 }
 
+// round starts a worker for every account with queued mail that has none
+// yet, as long as the pool has room; it does not wait for them.
 func (m *mailer) round(ctx context.Context) {
 	b, err := m.h.Sys.ReadFile(relayFile)
 	var relay RelayConfig
@@ -276,9 +305,24 @@ func (m *mailer) round(ctx context.Context) {
 		relay = RelayConfig{Mode: "direct", Helo: relay.Helo}
 	}
 	accounts, _ := m.h.Sys.ReadDir(SpoolRoot)
-	now := time.Now()
-	for _, acc := range accounts {
-		name := acc.Name()
+	m.mu.Lock()
+	if m.busy == nil {
+		m.busy = map[string]bool{}
+	}
+	if m.sent == nil {
+		m.sent = map[string][]time.Time{}
+	}
+	start := 0
+	if len(accounts) > 0 {
+		start = m.next % len(accounts)
+		m.next = start + 1
+	}
+	m.mu.Unlock()
+	for i := range accounts {
+		if ctx.Err() != nil {
+			return
+		}
+		name := accounts[(start+i)%len(accounts)].Name()
 		if hosting.ValidAccount(name) != nil {
 			continue
 		}
@@ -290,27 +334,71 @@ func (m *mailer) round(ctx context.Context) {
 				ids = append(ids, strings.TrimSuffix(n, ".json"))
 			}
 		}
-		sort.Strings(ids)
-		limit := m.limit(name)
-		for _, id := range ids {
-			if ctx.Err() != nil {
-				return
-			}
-			m.mu.Lock()
-			recent := m.sent[name][:0]
-			for _, t := range m.sent[name] {
-				if now.Sub(t) < time.Hour {
-					recent = append(recent, t)
-				}
-			}
-			m.sent[name] = recent
-			over := len(recent) >= limit
-			m.mu.Unlock()
-			if over {
-				break // the rest waits for the next hour
-			}
-			m.deliver(ctx, relay, name, dir, id)
+		if len(ids) == 0 {
+			continue
 		}
+		sort.Strings(ids)
+		m.mu.Lock()
+		running := 0
+		for _, b := range m.busy {
+			if b {
+				running++
+			}
+		}
+		if m.busy[name] || running >= mailWorkers {
+			m.mu.Unlock()
+			continue // one worker per account; a full pool: the next round
+		}
+		m.busy[name] = true
+		m.wg.Add(1)
+		m.mu.Unlock()
+		go func() {
+			defer func() {
+				m.mu.Lock()
+				delete(m.busy, name)
+				m.mu.Unlock()
+				m.wg.Done()
+			}()
+			m.work(ctx, relay, name, dir, ids)
+		}()
+	}
+}
+
+// wait waits for the workers a round started.
+func (m *mailer) wait() { m.wg.Wait() }
+
+// work delivers the queued messages of one account, in order, while the
+// account is under its hourly limit. Every try counts against the limit
+// (also one that was deferred or refused by the receiver): a website
+// cannot make the server try a message to black-hole servers over and
+// over.
+func (m *mailer) work(ctx context.Context, relay RelayConfig, name, dir string, ids []string) {
+	began := time.Now()
+	limit := m.limit(name)
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(began) > mailTurnTime {
+			return
+		}
+		now := time.Now()
+		m.mu.Lock()
+		recent := m.sent[name][:0]
+		for _, t := range m.sent[name] {
+			if now.Sub(t) < time.Hour {
+				recent = append(recent, t)
+			}
+		}
+		m.sent[name] = recent
+		over := len(recent) >= limit
+		m.mu.Unlock()
+		if over {
+			return // the rest waits until the hour allows more
+		}
+		mctx, cancel := context.WithTimeout(ctx, mailMessageTime)
+		m.deliver(mctx, relay, name, dir, id)
+		cancel()
 	}
 }
 
@@ -428,8 +516,10 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 			res = deliverDirect(ctx, helloName(relay.Helo), p.From, q.To, p.Msg)
 		}
 	}
+	// every try counts against the hourly limit, also one that was deferred
+	// or refused: retries to unreachable servers cost time too
+	count()
 	if len(res.Sent) > 0 {
-		count()
 		e := entry
 		e.To, e.Status, e.Detail = res.Sent, "sent", res.Host
 		m.h.recordMail(account, e)
@@ -544,14 +634,14 @@ func sendVia(ctx context.Context, relay RelayConfig, account, from string, q que
 	var conn net.Conn
 	var err error
 	if relay.Security == "tls" {
-		conn, err = tls.DialWithDialer(&d, "tcp", addr, relayTLS(relay))
+		conn, err = (&tls.Dialer{NetDialer: &d, Config: relayTLS(relay)}).DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = d.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
 		return &setupError{"connection", err}
 	}
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	_ = conn.SetDeadline(sessionDeadline(ctx, 2*time.Minute))
 	c, err := smtp.NewClient(conn, relay.Host)
 	if err != nil {
 		_ = conn.Close()
@@ -617,4 +707,14 @@ func (h *Helper) rewriteEnvelope(dir, envFile string, b []byte) {
 		}
 	}
 	_ = h.Sys.WriteFile(envFile, b, 0o600, uid, uid)
+}
+
+// sessionDeadline is the deadline of one SMTP session: d from now, or the
+// end of the message's time when that comes first.
+func sessionDeadline(ctx context.Context, d time.Duration) time.Time {
+	end := time.Now().Add(d)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(end) {
+		return dl
+	}
+	return end
 }

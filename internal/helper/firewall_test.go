@@ -120,7 +120,8 @@ func TestFirewallPanelLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "oif lo tcp dport { 9442, 9443 } counter reject") || !strings.Contains(string(b), "policy accept;") {
+	// the PowerDNS API (8081) is always refused to hosting accounts as well
+	if !strings.Contains(string(b), "oif lo tcp dport { 8081, 9442, 9443 } counter reject") || !strings.Contains(string(b), "policy accept;") {
 		t.Errorf("written table:\n%s", b)
 	}
 	if _, err := h.firewall(context.Background(), firewallArgs{Panel: []int{70000}}); err == nil {

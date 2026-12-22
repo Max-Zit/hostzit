@@ -241,6 +241,7 @@ func TestWebsiteMailDirect(t *testing.T) {
 		"Subject: No From\n\nx\n")
 	m := &mailer{h: h, sent: map[string][]time.Time{}}
 	m.round(t.Context()) // no relay file: HostZit sends itself
+	m.wait()
 
 	got := f.all()
 	if !strings.Contains(got, "MAIL FROM:<wordpress@www.shop.test>") || !strings.Contains(got, "RCPT TO:<ok@dest.test>") || strings.Contains(got, "bank.test") {
@@ -306,6 +307,7 @@ func TestWebsiteMailThroughEmailZit(t *testing.T) {
 		"From: info@shop.test\nSubject: Hi\n\nx\n")
 	m := &mailer{h: h, sent: map[string][]time.Time{}}
 	m.round(t.Context())
+	m.wait()
 	got := f.all()
 	// the envelope sender is on the From domain (EmailZit refuses others),
 	// and HostZit signs: EmailZit signs only its own mail domains
@@ -335,6 +337,7 @@ func TestWebsiteMailWaitsForTheAccount(t *testing.T) {
 	queueMail(t, root, "shop1", "c1", queued{To: []string{"ok@dest.test"}, At: time.Now(), Subject: "Early"}, "From: info@shop.test\nSubject: Early\n\nx\n")
 	m := &mailer{h: h, sent: map[string][]time.Time{}}
 	m.round(t.Context())
+	m.wait()
 	if log := mailLogOf(t, h, "shop1"); len(log) != 0 {
 		t.Fatalf("judged before the panel sent the domains: %+v", log)
 	}
@@ -354,6 +357,7 @@ func TestWebsiteMailWaitsForTheAccount(t *testing.T) {
 	b, _ = json.Marshal(x)
 	_ = os.WriteFile(filepath.Join(root, "var/spool/hostzit/shop1/c1.json"), b, 0o600)
 	m.round(t.Context())
+	m.wait()
 	if log := mailLogOf(t, h, "shop1"); len(log) != 1 || log[0].Status != "sent" {
 		t.Fatalf("%+v", log)
 	}
@@ -447,6 +451,7 @@ func TestWebsiteMailPerAccountRelay(t *testing.T) {
 	}
 	m := &mailer{h: h, sent: map[string][]time.Time{}}
 	m.round(t.Context())
+	m.wait()
 	okMu.Lock()
 	viaOK := strings.Join(*okLines, "\n")
 	okMu.Unlock()
