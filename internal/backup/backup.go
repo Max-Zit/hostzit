@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -247,12 +248,19 @@ func Inspect(r io.Reader, passphrase string) (*Manifest, error) {
 type RestoreDB func(ctx context.Context, r io.Reader) error
 
 // Restore puts a backup back. The whole backup is read into a staging
-// folder in dataDir first, so a cut file or an unexpected entry stops the
-// restore before the database is touched; then the database is restored
-// (one transaction) and the files are moved into dataDir. The restored
-// files get the owner of dataDir: the command is usually run as root, and
-// the service (user hostzit) must read its key and certificates. The
-// server must not run meanwhile.
+// folder first, so a cut file or an unexpected entry stops the restore
+// before anything is touched. A backup without secret.key is refused: the
+// stored passwords and keys could not be read without it. Then the files
+// go into dataDir (the ones they replace stay as <name>.old) and the
+// database is restored (one transaction); when the database fails, the
+// files are put back as they were.
+//
+// The command is usually run as root, while dataDir belongs to the service
+// user (hostzit): the staging folder is a new private folder in the system
+// temporary folder, not in dataDir, and the files are written through an
+// os.Root of dataDir (nothing can lead outside it), as new files (never
+// through a link) that get the owner of dataDir; folders on the way that
+// are links are refused. The server must not run meanwhile.
 func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, restoreDB RestoreDB) (*Manifest, error) {
 	dataDir = filepath.Clean(dataDir)
 	tr, err := open(r, passphrase)
@@ -267,7 +275,7 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 	if err != nil || h.Name != databaseName {
 		return nil, errors.New("the backup has no database")
 	}
-	stage, err := os.MkdirTemp(dataDir, ".restore-")
+	stage, err := os.MkdirTemp("", ".hostzit-restore-")
 	if err != nil {
 		return nil, err
 	}
@@ -289,11 +297,7 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 			return nil, fmt.Errorf("the backup holds an unexpected entry %q", h.Name)
 		}
 		rel, ok := strings.CutPrefix(h.Name, filesPrefix)
-		if !ok || h.Typeflag != tar.TypeReg || !safeRel(rel) {
-			return nil, fmt.Errorf("the backup holds an unexpected entry %q", h.Name)
-		}
-		dst := filepath.Join(dataDir, filepath.FromSlash(rel))
-		if inside, err := filepath.Rel(dataDir, dst); err != nil || strings.HasPrefix(inside, "..") {
+		if !ok || h.Typeflag != tar.TypeReg || !safeRel(rel) || slices.Contains(files, rel) {
 			return nil, fmt.Errorf("the backup holds an unexpected entry %q", h.Name)
 		}
 		if err := writeFile(filepath.Join(stage, "files", filepath.FromSlash(rel)), tr); err != nil {
@@ -301,35 +305,129 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 		}
 		files = append(files, rel)
 	}
+	if !slices.Contains(files, "secret.key") {
+		return nil, errors.New("the backup has no secret.key (the key of the stored passwords): nothing was restored")
+	}
+	owner, err := os.Lstat(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if !owner.IsDir() {
+		return nil, fmt.Errorf("%s is not a folder", dataDir)
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// the files first: a database without its secret.key would leave every
+	// stored secret unreadable
+	var placed []placedFile
+	for _, rel := range files {
+		p, err := placeFile(root, filepath.Join(stage, "files", filepath.FromSlash(rel)), rel, owner)
+		if p.rel != "" {
+			placed = append(placed, p)
+		}
+		if err != nil {
+			_ = putBack(root, placed)
+			return nil, fmt.Errorf("%s: %w (the files were put back)", rel, err)
+		}
+	}
 	db, err := os.Open(dbFile) // #nosec G304 -- our own staging file
 	if err != nil {
+		_ = putBack(root, placed)
 		return nil, err
 	}
 	err = restoreDB(ctx, db)
 	_ = db.Close()
 	if err != nil {
-		return nil, fmt.Errorf("database: %w", err)
+		if perr := putBack(root, placed); perr != nil {
+			return nil, fmt.Errorf("database: %w (putting the files back failed too: %v; the earlier files are the *.old ones)", err, perr)
+		}
+		return nil, fmt.Errorf("database: %w (the files were put back)", err)
 	}
-	owner, err := os.Stat(dataDir)
+	return m, nil
+}
+
+// placedFile is a file Restore put into dataDir; old: the file it replaced
+// was kept as rel+".old".
+type placedFile struct {
+	rel string
+	old bool
+}
+
+// placeFile copies a staged file to rel below root: the folders on the way
+// must be real folders (made when missing), an existing file is renamed to
+// rel+".old", and the new file is created (O_EXCL, so never through a link)
+// with the owner of dataDir. The answer names what was changed, also when
+// the copy failed half-way.
+func placeFile(root *os.Root, src, rel string, owner fs.FileInfo) (placedFile, error) {
+	parts := strings.Split(rel, "/")
+	for i := 1; i < len(parts); i++ {
+		dir := strings.Join(parts[:i], "/")
+		st, err := root.Lstat(dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if err := root.Mkdir(dir, 0o700); err != nil {
+				return placedFile{}, err
+			}
+			if err := lchownLike(root, dir, owner); err != nil {
+				return placedFile{}, err
+			}
+		case err != nil:
+			return placedFile{}, err
+		case !st.IsDir():
+			return placedFile{}, fmt.Errorf("%s is not a folder (a link?)", dir)
+		}
+	}
+	p := placedFile{rel: rel}
+	if st, err := root.Lstat(rel); err == nil {
+		if st.IsDir() {
+			return placedFile{}, errors.New("a folder of that name is in the way")
+		}
+		if err := root.Rename(rel, rel+".old"); err != nil {
+			return placedFile{}, err
+		}
+		p.old = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return placedFile{}, err
+	}
+	in, err := os.Open(src) // #nosec G304 -- our own staging file
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	for _, rel := range files {
-		dst := filepath.Join(dataDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return nil, err
+	defer in.Close()
+	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return p, err
+	}
+	if err := fchownLike(f, owner); err != nil {
+		_ = f.Close()
+		return p, err
+	}
+	if _, err := io.Copy(f, in); err != nil {
+		_ = f.Close()
+		return p, err
+	}
+	return p, f.Close()
+}
+
+// putBack undoes placeFile, newest first: the restored file goes, the one
+// it replaced comes back.
+func putBack(root *os.Root, placed []placedFile) error {
+	var first error
+	for i := len(placed) - 1; i >= 0; i-- {
+		p := placed[i]
+		if err := root.Remove(p.rel); err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil {
+			first = err
 		}
-		if err := os.Rename(filepath.Join(stage, "files", filepath.FromSlash(rel)), dst); err != nil {
-			return nil, err
-		}
-		// the file and the folders between dataDir and it (tls/)
-		for p := dst; p != dataDir && strings.HasPrefix(p, dataDir); p = filepath.Dir(p) {
-			if err := chownLike(p, owner); err != nil {
-				return nil, err
+		if p.old {
+			if err := root.Rename(p.rel+".old", p.rel); err != nil && first == nil {
+				first = err
 			}
 		}
 	}
-	return m, nil
+	return first
 }
 
 // safeRel accepts a clean relative slash path inside one of DataFiles.
@@ -346,22 +444,20 @@ func safeRel(rel string) bool {
 	return false
 }
 
+// writeFile writes a staged file in Restore's private staging folder: a
+// new file, never through a link.
 func writeFile(dst string, r io.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	tmp := dst + ".restore"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- checked by safeRel
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollow, 0o600) // #nosec G304 -- checked by safeRel, private staging folder
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(f, r); err != nil { // #nosec G110 -- our own backup; sizes come from its tar headers
 		_ = f.Close()
-		_ = os.Remove(tmp)
+		_ = os.Remove(dst)
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
+	return f.Close()
 }

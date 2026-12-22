@@ -1,7 +1,16 @@
 package backup
 
-import "io/fs"
+import (
+	"io/fs"
+	"os"
+)
 
-// chownLike: Windows has no owner ids to copy; the files inherit the
-// folder's access rules.
-func chownLike(string, fs.FileInfo) error { return nil }
+// noFollow: Windows has no O_NOFOLLOW (O_EXCL already refuses an existing
+// name).
+const noFollow = 0
+
+// lchownLike and fchownLike: Windows has no owner ids to copy; the files
+// inherit the folder's access rules.
+func lchownLike(*os.Root, string, fs.FileInfo) error { return nil }
+
+func fchownLike(*os.File, fs.FileInfo) error { return nil }
