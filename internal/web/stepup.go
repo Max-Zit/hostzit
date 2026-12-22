@@ -80,3 +80,60 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 	}
 	return "", errStepUpPassword
 }
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectStepUpCode = errors.New("Allowing FullZit needs a current code from your authenticator app.")
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectStepUpPassword = errors.New("Allowing FullZit needs your password.")
+
+// confirmConnectStepUp is the confirmation of Allow on the CONNECT page,
+// stricter than that of a hand-made token: the code of the authenticator
+// app when two-factor sign-in is on, otherwise always the password (no
+// "recent sign-in": every HostZit account has a password, also those that
+// usually sign in through the company sign-in, so the sign-in provider,
+// which might be the FullZit that asks, never confirms it).
+func (s *Server) confirmConnectStepUp(r *http.Request) (string, error) {
+	ctx := r.Context()
+	u := userFrom(r)
+	if u == nil {
+		return "", errConnectStepUpPassword
+	}
+	ip := clientIP(r)
+	if until := s.guard.blocked(ctx, ip); !until.IsZero() || s.guard.userThrottled(u.Username) {
+		return "", errStepUpBlocked
+	}
+	failed := func(how string, err error) (string, error) {
+		s.guard.fail(ctx, ip, u.Username, "FullZit connection confirmation")
+		s.audit(r, "connect.stepup", "user:"+u.Username, "FullZit connection refused: wrong %s", how)
+		return "", err
+	}
+	if u.TOTPEnabled {
+		code := strings.ReplaceAll(strings.TrimSpace(r.FormValue("stepup_code")), " ", "")
+		if code == "" {
+			return "", errConnectStepUpCode
+		}
+		tf, err := s.store.GetTwoFactor(ctx, u.ID)
+		if err != nil {
+			return "", err
+		}
+		step, ok := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep)
+		if ok {
+			ok, _ = s.store.UseTOTPStep(ctx, u.ID, step)
+		}
+		if !ok {
+			return failed("authenticator code", errConnectStepUpCode)
+		}
+		s.guard.success(ip, u.Username)
+		return "authenticator code", nil
+	}
+	pw := r.FormValue("stepup_password")
+	if pw == "" {
+		return "", errConnectStepUpPassword
+	}
+	if _, err := s.store.CheckPassword(ctx, u.Username, pw); err != nil {
+		return failed("password", errConnectStepUpPassword)
+	}
+	s.guard.success(ip, u.Username)
+	return "password", nil
+}

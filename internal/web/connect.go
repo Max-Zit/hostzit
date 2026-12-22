@@ -1,0 +1,797 @@
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/max-zit/hostzit/internal/auth"
+	"github.com/max-zit/hostzit/internal/store"
+)
+
+// CONNECT v1 (fullzit docs/api-requests/connect-v1.md, the only valid
+// text): one click instead of copied API tokens. FullZit sends the
+// administrator's browser to /connect on the admin panel; an administrator
+// allows it there, the browser carries a one-time code back to FullZit, and
+// FullZit's server exchanges the code together with its PKCE verifier at
+// POST /api/v1/connect/token for ordinary API tokens of that administrator:
+// a read token (scope read) and, when "Carry out actions" stays ticked, an
+// action token (scope customers:suspend: suspend and unsuspend, nothing
+// else). The customer panel has none of it.
+//
+// Safeguards:
+//   - the request is checked strictly before the page is shown and again at
+//     Allow; the checked request is kept on the server (the form carries
+//     only its id), a bad one is an error page here, never a redirect;
+//   - a FullZit address without a connection must be typed by the
+//     administrator; it is known only after a completed exchange;
+//   - the page may not be framed and its form may only end up on this
+//     panel or the checked FullZit origin (form-action);
+//   - Allow needs the authenticator code, or else the password;
+//   - the code is random (32 bytes), stored hashed, valid 2 minutes, works
+//     once and is bound to the redirect URI, the S256 challenge, the rights
+//     and the approver; a second use within its 2 minutes revokes what the
+//     first one made; nothing changes before the exchange;
+//   - wrong codes are limited per address and never feed the sign-in block;
+//     codes, verifiers and tokens are never logged.
+
+const (
+	connectPath = "/connect/callback"
+	// connectFailLimit wrong exchanges a minute are allowed per address.
+	connectFailLimit = 10
+	// connectNameMax is how much of the name FullZit sends is shown.
+	connectNameMax = 60
+	// connectPendingLife is how long an open page may be allowed.
+	connectPendingLife = 15 * time.Minute
+	// connectDays is the lifetime of the tokens; connectDaysSSO that when
+	// the approver can sign in through the company sign-in.
+	connectDays    = 365
+	connectDaysSSO = 90
+)
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectRequest = errors.New("This connection request is incomplete or not valid. Start the connection again in FullZit.")
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectRedirect = errors.New("The return address of this connection request is not valid: it must be an https address ending in /connect/callback, without a user name, query or fragment.")
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectChallenge = errors.New("This connection request has no valid code challenge.")
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectTyped = errors.New("Type the address of FullZit yourself; it must be the address of the FullZit you started from.")
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectExpired = errors.New("This page has expired. Start the connection again in FullZit.")
+
+func init() {
+	adminExtra = append(adminExtra, func(s *Server, mux *http.ServeMux, app, write, admin func(string, http.HandlerFunc)) {
+		// GET checks the request first and handles the sign-in itself (the
+		// strict session cookie is not sent on FullZit's cross-site link)
+		mux.HandleFunc("GET /connect", s.handleConnect)
+		admin("POST /connect", s.handleConnectPost)
+		admin("GET /settings/connect", s.handleConnectSettings)
+		admin("POST /settings/connect/{id}/end", s.handleConnectEnd)
+	})
+}
+
+// connectReq is a checked connection request.
+type connectReq struct {
+	Name, RedirectURI, State, Challenge, Access string
+	// Origin is https://host[:port] of the redirect URI (lower case, no
+	// default port); Host is that without the scheme.
+	Origin, Host string
+	target       *url.URL
+}
+
+// Act reports whether FullZit asks for an action token too.
+func (q *connectReq) Act() bool { return q.Access == "read_act" }
+
+var (
+	hostnameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+	b64urlRE   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	verifierRE = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+)
+
+// originOf checks the host and port of an https URL and returns its origin
+// and host as shown (lower case, without :443). Only ASCII host names
+// (punycode) and IP addresses pass: characters that are safe in a
+// Content-Security-Policy header and cannot imitate another name.
+func originOf(u *url.URL) (origin, host string, ok bool) {
+	h := strings.ToLower(u.Hostname())
+	switch a, err := netip.ParseAddr(h); {
+	case err == nil && a.Zone() == "" && a.Is6():
+		host = "[" + a.String() + "]"
+	case err == nil && a.Zone() == "":
+		host = a.String()
+	case err == nil:
+		return "", "", false
+	case len(h) <= 253 && hostnameRE.MatchString(h):
+		host = h
+	default:
+		return "", "", false
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
+			return "", "", false
+		}
+		if n != 443 {
+			host += ":" + p
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return "", "", false
+	}
+	return "https://" + host, host, true
+}
+
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return r <= 0x20 || r == 0x7f || r == '\\' }) >= 0
+}
+
+// parseRedirectURI checks FullZit's return address: https, at most 300
+// characters, no user info, query or fragment, path exactly
+// /connect/callback.
+func parseRedirectURI(raw string) (*url.URL, string, string, error) {
+	if len(raw) > 300 || !strings.HasPrefix(raw, "https://") || hasControl(raw) || strings.ContainsAny(raw, "#?") {
+		return nil, "", "", errConnectRedirect
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Path != connectPath || u.RawPath != "" {
+		return nil, "", "", errConnectRedirect
+	}
+	origin, host, ok := originOf(u)
+	if !ok {
+		return nil, "", "", errConnectRedirect
+	}
+	return u, origin, host, nil
+}
+
+// normalizeOrigin turns what an administrator typed ("fullzit.example.com",
+// "https://FullZit.example.com/") into an origin; ok is false for anything
+// that is not a plain https origin.
+func normalizeOrigin(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > 300 || hasControl(v) {
+		return "", false
+	}
+	if !strings.Contains(v, "://") {
+		v = "https://" + v
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "#?") || u.Path != "" && u.Path != "/" {
+		return "", false
+	}
+	origin, _, ok := originOf(u)
+	return origin, ok
+}
+
+// cleanConnectName makes the name FullZit sends safe to show: one line,
+// no control or format characters, at most connectNameMax characters. It
+// is text of a stranger and proves nothing.
+func cleanConnectName(v string) string {
+	v = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(v, ""))
+	v = strings.Join(strings.Fields(v), " ")
+	if utf8.RuneCountInString(v) > connectNameMax {
+		v = string([]rune(v)[:connectNameMax])
+	}
+	return v
+}
+
+// connectParams are the parameters a request may have; each at most once.
+// public_key belongs to PassZit only, so HostZit refuses it like any other
+// unknown parameter. b is the marker of the re-opened page.
+var connectParams = map[string]bool{"client": true, "v": true, "name": true, "redirect_uri": true, "state": true, "code_challenge": true, "access": true, "b": true}
+
+// parseConnectReq checks the raw query of a connection request.
+func parseConnectReq(rawQuery string) (*connectReq, error) {
+	if len(rawQuery) > 4096 {
+		return nil, errConnectRequest
+	}
+	v, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, errConnectRequest
+	}
+	for k, x := range v {
+		if !connectParams[k] || len(x) != 1 {
+			return nil, errConnectRequest
+		}
+	}
+	q := &connectReq{Name: cleanConnectName(v.Get("name")), RedirectURI: v.Get("redirect_uri"), State: v.Get("state"), Challenge: v.Get("code_challenge"), Access: v.Get("access")}
+	if v.Get("client") != "fullzit" || v.Get("v") != "1" || q.Access != "read" && q.Access != "read_act" || v.Has("b") && v.Get("b") != "1" ||
+		len(q.State) < 32 || len(q.State) > 200 || hasControl(q.State) {
+		return nil, errConnectRequest
+	}
+	u, origin, host, err := parseRedirectURI(q.RedirectURI)
+	if err != nil {
+		return nil, err
+	}
+	q.target, q.Origin, q.Host = u, origin, host
+	if len(q.Challenge) != 43 || !b64urlRE.MatchString(q.Challenge) {
+		return nil, errConnectChallenge
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(q.Challenge); err != nil || len(b) != sha256.Size {
+		return nil, errConnectChallenge
+	}
+	return q, nil
+}
+
+// back is the redirect URI with the answer (code and state, or the error).
+func (q *connectReq) back(v url.Values) string {
+	u := *q.target
+	u.RawQuery = v.Encode()
+	return u.String()
+}
+
+// pkceOK checks a code verifier against the S256 challenge.
+func pkceOK(verifier, challenge string) bool {
+	if !verifierRE.MatchString(verifier) {
+		return false
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	return subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) == 1
+}
+
+// ---- checked requests of open pages (kept here, not in the form)
+
+type pendingConnect struct {
+	raw    string // the checked raw query (checked again at Allow)
+	userID int64
+	until  time.Time
+}
+
+// connectPending maps the id in the form to the checked request, in
+// memory: a restart only makes the administrator start again in FullZit.
+type connectPending struct {
+	mu sync.Mutex
+	m  map[string]pendingConnect
+}
+
+func (p *connectPending) put(raw string, userID int64, now time.Time) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		p.m = map[string]pendingConnect{}
+	}
+	for k, x := range p.m {
+		if now.After(x.until) {
+			delete(p.m, k)
+		}
+	}
+	if len(p.m) >= 1000 { // pages opened and left: the oldest go
+		var oldest string
+		for k, x := range p.m {
+			if oldest == "" || x.until.Before(p.m[oldest].until) {
+				oldest = k
+			}
+		}
+		delete(p.m, oldest)
+	}
+	id := auth.RandomToken(18)
+	p.m[id] = pendingConnect{raw: raw, userID: userID, until: now.Add(connectPendingLife)}
+	return id
+}
+
+// get returns the request of the page id opened by userID; take also
+// removes it (Allow or Cancel done).
+func (p *connectPending) get(id string, userID int64, now time.Time, take bool) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	x, ok := p.m[id]
+	if !ok || x.userID != userID || now.After(x.until) {
+		return "", false
+	}
+	if take {
+		delete(p.m, id)
+	}
+	return x.raw, true
+}
+
+// ---- known FullZit addresses: those with a connection
+
+func (s *Server) connectLink(ctx context.Context, origin string) *store.ConnectLink {
+	l, err := s.store.ConnectLinkByOrigin(ctx, origin)
+	if err != nil || l.ReadTokenID == nil && l.ActionTokenID == nil {
+		return nil
+	}
+	return l
+}
+
+// ---- the page
+
+// connectData is the page.
+type connectData struct {
+	Req       *connectReq
+	ID        string             // of the checked request kept on the server
+	Known     bool               // the FullZit address has a connection: no typing
+	Current   *store.ConnectLink // the connection now (renewal)
+	Typed     string             // what the administrator typed
+	Actions   bool
+	Days      int
+	Cancelled bool
+}
+
+// connectCSP is the policy of the connection page: like every page, but
+// its form may also end up on the checked FullZit origin (Chrome applies
+// form-action to the redirect after the form) and nothing else.
+func connectCSP(w http.ResponseWriter, origin string) {
+	fa := "'self'"
+	if origin != "" {
+		fa += " " + origin
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; form-action "+fa+"; frame-ancestors 'none'; base-uri 'none'")
+}
+
+func (s *Server) showConnect(w http.ResponseWriter, r *http.Request, status int, d *connectData, err error) {
+	origin := ""
+	if d.Req != nil {
+		origin = d.Req.Origin
+	}
+	connectCSP(w, origin)
+	p := &Page{Title: "Connect FullZit", Nav: "settings", Data: d}
+	if err != nil {
+		p.Error = translate(s.lang(r, userFrom(r)), err.Error())
+	}
+	s.render(w, r, status, "connect", p)
+}
+
+// connectLifetime is the lifetime of the tokens an administrator approves:
+// 365 days, 90 when the account can sign in through the company sign-in
+// (an SSO account: the provider may disable it without HostZit knowing).
+func (s *Server) connectLifetime(ctx context.Context, u *store.User) int {
+	if u.Email != "" && s.oidcSettings(ctx).enabled() {
+		return connectDaysSSO
+	}
+	return connectDays
+}
+
+// handleConnect shows the page. The request is checked first: a bad one
+// is an error page for everybody. FullZit's link is a cross-site
+// navigation, on which the browser does not send the strict session
+// cookie: a visitor without a session first gets a fixed page of this
+// panel that opens the same address again with the marker b=1 (now from
+// this site, cookie sent); with the marker and still no session, the
+// sign-in follows.
+func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	q, err := parseConnectReq(r.URL.RawQuery)
+	if err != nil {
+		s.showConnect(w, r, http.StatusBadRequest, &connectData{}, err)
+		return
+	}
+	if userFrom(r) == nil && r.URL.Query().Get("b") == "" {
+		s.connectReopen(w, r)
+		return
+	}
+	s.requireUser(s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		u := userFrom(r)
+		cur := s.connectLink(r.Context(), q.Origin)
+		d := &connectData{Req: q, ID: s.connectPending.put(r.URL.RawQuery, u.ID, s.now()), Known: cur != nil, Current: cur, Actions: q.Act(), Days: s.connectLifetime(r.Context(), u)}
+		known := "unknown"
+		if d.Known {
+			known = "known"
+		}
+		s.audit(r, "connect.show", "connect:"+q.Host, "FullZit connection page of %s (%s address) shown, asks %s", q.Origin, known, q.Access)
+		s.showConnect(w, r, http.StatusOK, d, nil)
+	})).ServeHTTP(w, r)
+}
+
+// connectReopen answers the fixed page that opens the same address again
+// with b=1: a meta refresh and a link, no script (the policy forbids inline
+// scripts) and no text from the request.
+func (s *Server) connectReopen(w http.ResponseWriter, r *http.Request) {
+	lang := s.lang(r, nil)
+	target := html.EscapeString("/connect?" + r.URL.RawQuery + "&b=1")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.WriteHeader(http.StatusOK)
+	// #nosec G705 -- the target is this page's own checked query, HTML-escaped; the texts are our own
+	_, _ = io.WriteString(w, `<!doctype html>
+<html lang="`+html.EscapeString(lang)+`"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="0;url=`+target+`"><title>HostZit</title><link rel="stylesheet" href="/static/app.css?v=`+assetVersion+`"></head>
+<body class="guest"><main class="guest-main"><div class="guest-card"><p>`+html.EscapeString(translate(lang, "Opening the connection page …"))+`</p>
+<p><a class="btn primary" href="`+target+`">`+html.EscapeString(translate(lang, "Continue"))+`</a></p></div></main></body></html>
+`)
+}
+
+// handleConnectPost is Allow or Cancel. The request comes from the server
+// side store and is checked again; the form adds only the choices.
+func (s *Server) handleConnectPost(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := userFrom(r)
+	id := r.PostFormValue("req")
+	raw, ok := s.connectPending.get(id, u.ID, s.now(), false)
+	if !ok {
+		s.showConnect(w, r, http.StatusBadRequest, &connectData{}, errConnectExpired)
+		return
+	}
+	q, err := parseConnectReq(raw)
+	if err != nil {
+		s.showConnect(w, r, http.StatusBadRequest, &connectData{}, err)
+		return
+	}
+	cur := s.connectLink(ctx, q.Origin)
+	d := &connectData{Req: q, ID: id, Known: cur != nil, Current: cur, Typed: strings.TrimSpace(r.PostFormValue("fullzit")),
+		Actions: q.Act() && r.PostFormValue("actions") != "", Days: s.connectLifetime(ctx, u)}
+	typedOK := false
+	if !d.Known {
+		o, ok := normalizeOrigin(d.Typed)
+		typedOK = ok && o == q.Origin
+	}
+	if r.PostFormValue("do") == "cancel" {
+		s.connectPending.get(id, u.ID, s.now(), true)
+		s.audit(r, "connect.cancel", "connect:"+q.Host, "FullZit connection of %s cancelled", q.Origin)
+		if d.Known || typedOK {
+			http.Redirect(w, r, q.back(url.Values{"error": {"access_denied"}, "state": {q.State}}), http.StatusSeeOther)
+			return
+		}
+		// an address nobody confirmed gets no answer from here
+		s.showConnect(w, r, http.StatusOK, &connectData{Cancelled: true}, nil)
+		return
+	}
+	if !d.Known && !typedOK {
+		s.showConnect(w, r, http.StatusBadRequest, d, errConnectTyped)
+		return
+	}
+	how, err := s.confirmConnectStepUp(r)
+	if err != nil {
+		s.showConnect(w, r, http.StatusUnauthorized, d, err)
+		return
+	}
+	if _, ok := s.connectPending.get(id, u.ID, s.now(), true); !ok {
+		s.showConnect(w, r, http.StatusBadRequest, &connectData{}, errConnectExpired)
+		return
+	}
+	rights := "read"
+	if d.Actions {
+		rights = "read_act"
+	}
+	code, err := s.store.CreateConnectCode(ctx, store.ConnectCode{RedirectURI: q.RedirectURI, Origin: q.Origin, Challenge: q.Challenge, Access: rights, UserID: u.ID,
+		Name: q.Name, ValidDays: d.Days})
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.audit(r, "connect.allow", "connect:"+q.Host, "FullZit connection of %s allowed: %s, %d days, confirmed by %s", q.Origin, rightsText(rights), d.Days, how)
+	http.Redirect(w, r, q.back(url.Values{"code": {code}, "state": {q.State}}), http.StatusSeeOther)
+}
+
+func rightsText(access string) string {
+	if access == "read_act" {
+		return "read + actions (customers:suspend)"
+	}
+	return "read"
+}
+
+// ---- server to server
+
+// apiConnectOffer tells FullZit that this console offers CONNECT v1.
+func (s *Server) apiConnectOffer(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]int{"version": 1})
+}
+
+// apiConnectToken exchanges a code for the tokens. Every failure gets the
+// same answer; wrong codes are counted per address by a limiter of their
+// own and never toward the sign-in block of the address. The tokens are
+// limited to the address of the exchange: HostZit takes it from the TCP
+// connection and honours no forwarding headers, so it is never the address
+// of a proxy in front of the panel.
+func (s *Server) apiConnectToken(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	ip := clientIP(r)
+	if wait := s.connectLimit.wait(ip); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong codes from this address")
+		return
+	}
+	origin := "-"
+	refuse := func(why string) {
+		s.connectLimit.fail(ip)
+		s.log.Warn("CONNECT exchange refused", "ip", ip, "why", why)
+		s.auditAs(r, "FullZit connect", "connect.refused", "connect", "FullZit exchange from %s refused (%s), origin %s", ip, why, origin)
+		apiError(w, http.StatusBadRequest, "invalid_grant", "the code is not valid")
+	}
+	var in struct {
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier"`
+		RedirectURI  string `json:"redirect_uri"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<10+1))
+	if err != nil || len(body) > 4<<10 || json.Unmarshal(body, &in) != nil {
+		refuse("bad request body")
+		return
+	}
+	c, revoked, err := s.store.RedeemConnectCode(ctx, in.Code)
+	switch {
+	case errors.Is(err, store.ErrCodeReused):
+		if len(revoked) > 0 {
+			s.auditAs(r, "FullZit connect", "connect.end", "connect", "a connect code was used a second time from %s: API tokens %v revoked", ip, revoked)
+		}
+		refuse("code used twice")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		refuse("unknown or expired code")
+		return
+	case err != nil:
+		s.log.Error("CONNECT exchange", "err", err)
+		apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	origin = c.Origin
+	q, perr := parseConnectRedirect(c.RedirectURI)
+	switch {
+	case perr != nil || in.RedirectURI != c.RedirectURI:
+		refuse("other redirect_uri")
+		return
+	case !pkceOK(in.CodeVerifier, c.Challenge):
+		refuse("wrong code_verifier")
+		return
+	}
+	u, err := s.store.UserByID(ctx, c.UserID)
+	if err != nil || u.Disabled || !u.IsAdmin() {
+		refuse("the approver is no longer an active administrator")
+		return
+	}
+	old := s.connectLink(ctx, q.Origin)
+	readTok, actTok, l, err := s.connectTokens(ctx, u, old, c, q, ip)
+	if err != nil {
+		s.log.Error("CONNECT tokens", "err", err)
+		apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	if reused, err := s.store.ConnectCodeMade(ctx, in.Code, *l.ReadTokenID, l.ActionTokenID); err != nil || reused {
+		// the code came a second time while this exchange ran
+		_, _ = s.store.DeleteConnectLink(ctx, l.ID)
+		s.auditAs(r, "FullZit connect", "connect.end", "connect:"+q.Host, "a connect code was used a second time: the connection of %s ended", q.Origin)
+		refuse("code used twice")
+		return
+	}
+	rt, err := s.store.APIToken(ctx, *l.ReadTokenID)
+	if err != nil {
+		s.log.Error("CONNECT tokens", "err", err)
+		apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	id, err := s.store.InstanceID(ctx)
+	if err != nil {
+		s.log.Error("instance id", "err", err)
+		apiError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	again := "new connection"
+	if old != nil {
+		again = "renewed, same token records"
+	}
+	s.auditAs(r, u.Username+" (FullZit connect)", "connect.exchange", "connect:"+q.Host, "FullZit %s connected (%s): %s, tokens #%s limited to %s, until %s",
+		q.Origin, again, rightsText(c.Access), tokenIDs(l), ip, expiryText(rt.ExpiresAt))
+	if old == nil {
+		s.jobs.Add(1)
+		go func() {
+			defer s.jobs.Done()
+			s.connectNotice(context.WithoutCancel(ctx), u, q.Origin, rightsText(c.Access), ip)
+		}()
+	}
+	var action any
+	if actTok != "" {
+		action = actTok
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"product": "hostzit", "instance_id": id, "read_token": readTok, "action_token": action,
+		"expires_at": utcPtr(rt.ExpiresAt), "service": nil})
+}
+
+func tokenIDs(l *store.ConnectLink) string {
+	out := strconv.FormatInt(*l.ReadTokenID, 10)
+	if l.ActionTokenID != nil {
+		out += ", #" + strconv.FormatInt(*l.ActionTokenID, 10)
+	}
+	return out
+}
+
+// parseConnectRedirect checks a stored redirect URI again and gives its
+// origin and host.
+func parseConnectRedirect(raw string) (*connectReq, error) {
+	u, origin, host, err := parseRedirectURI(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &connectReq{RedirectURI: raw, Origin: origin, Host: host, target: u}, nil
+}
+
+// connectTokens makes the tokens of a connection, or renews those of the
+// same FullZit: the same token records get a new secret, owner, lifetime
+// and scopes, so what hangs on a token id (stored idempotency answers)
+// stays with it, and the old secrets end now. An action token that is no
+// longer wanted is revoked.
+func (s *Server) connectTokens(ctx context.Context, u *store.User, old *store.ConnectLink, c *store.ConnectCode, q *connectReq, ip string) (readTok, actTok string, l *store.ConnectLink, err error) {
+	allowed := []string{ip}
+	var made []int64 // new records, revoked again on failure
+	defer func() {
+		if err != nil {
+			for _, id := range made {
+				_ = s.store.DeleteAPITokenByID(ctx, id)
+			}
+		}
+	}()
+	issue := func(oldID *int64, name string, scope string) (int64, string, error) {
+		id, tok := int64(0), ""
+		var err error
+		if oldID != nil {
+			id = *oldID
+			tok, err = s.store.RenewAPIToken(ctx, id, u.ID, name, c.ValidDays, []string{scope}, allowed)
+		}
+		if oldID == nil || errors.Is(err, store.ErrNotFound) {
+			id, tok, err = s.store.CreateAPIToken(ctx, u.ID, name, c.ValidDays, []string{scope}, allowed)
+			if err == nil {
+				made = append(made, id)
+			}
+		}
+		if err == nil {
+			err = s.store.MarkConnectToken(ctx, id)
+		}
+		return id, tok, err
+	}
+	var oldRead, oldAct *int64
+	if old != nil {
+		oldRead, oldAct = old.ReadTokenID, old.ActionTokenID
+	}
+	readID, readTok, err := issue(oldRead, connectTokenName(q.Host, ""), store.ScopeRead)
+	if err != nil {
+		return "", "", nil, err
+	}
+	l = &store.ConnectLink{Origin: q.Origin, RedirectURI: q.RedirectURI, Name: c.Name, CallerIP: ip, ReadTokenID: &readID, ApprovedBy: u.Username}
+	if c.Access == "read_act" {
+		actID, tok, err := issue(oldAct, connectTokenName(q.Host, " actions"), store.ScopeSuspend)
+		if err != nil {
+			return "", "", nil, err
+		}
+		l.ActionTokenID, actTok = &actID, tok
+	} else if oldAct != nil {
+		if err := s.store.DeleteAPITokenByID(ctx, *oldAct); err != nil {
+			return "", "", nil, err
+		}
+	}
+	if err := s.store.SaveConnectLink(ctx, l); err != nil {
+		return "", "", nil, err
+	}
+	return readTok, actTok, l, nil
+}
+
+// connectTokenName is "FullZit <host>" (cut to the 100 bytes of a name).
+func connectTokenName(host, suffix string) string {
+	n := "FullZit " + host
+	if len(n)+len(suffix) > 100 {
+		n = n[:100-len(suffix)]
+	}
+	return n + suffix
+}
+
+func expiryText(t *time.Time) string {
+	if t == nil {
+		return "no end"
+	}
+	return t.UTC().Format(time.DateOnly)
+}
+
+// connectNotice tells the other administrators that a new FullZit address
+// was connected: by mail to their addresses (Settings → Notifications and
+// the e-mail of every other administrator account) and to the webhook and
+// Telegram of the notices. It cannot be switched off.
+func (s *Server) connectNotice(ctx context.Context, approver *store.User, origin, rights, ip string) {
+	subject := "A new FullZit was connected"
+	body := fmt.Sprintf("%s connected the FullZit %s to the HostZit panel %s.\nRights: %s\nAddress of FullZit's server: %s\n\nSettings → FullZit connections shows it; End there revokes its tokens.\n",
+		approver.Username, origin, s.hostingSettings(ctx).ServerName, rights, ip)
+	m := s.mailSettings(ctx)
+	if m.Host != "" {
+		var to []string
+		add := func(a string) {
+			a = strings.TrimSpace(a)
+			if a != "" && !strings.EqualFold(a, approver.Email) && !slices.ContainsFunc(to, func(x string) bool { return strings.EqualFold(x, a) }) {
+				to = append(to, a)
+			}
+		}
+		for _, a := range m.Admins {
+			add(a)
+		}
+		if users, err := s.store.Users(ctx); err == nil {
+			for _, x := range users {
+				if x.IsAdmin() && !x.Disabled && x.ID != approver.ID {
+					add(x.Email)
+				}
+			}
+		}
+		if len(to) > 0 {
+			if err := s.sendMail(ctx, to, subject, body); err != nil {
+				s.log.Warn("notification not sent", "subject", subject, "err", err)
+			}
+		}
+	}
+	ch := s.channelSettings(ctx)
+	if ch.Webhook != "" || ch.TelegramToken != "" && ch.TelegramChat != "" {
+		if err := s.sendChannels(ctx, "connect:"+origin, "", subject, body); err != nil {
+			s.log.Warn("notification not sent to a channel", "subject", subject, "err", err)
+		}
+	}
+}
+
+// apiConnectEnd ends the connection whose read token is sent: both tokens
+// are revoked. It is the one change a read token may make, and it needs no
+// write right of the token's owner (it only takes rights away).
+func (s *Server) apiConnectEnd(w http.ResponseWriter, r *http.Request) {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="HostZit"`)
+		apiError(w, http.StatusUnauthorized, "unauthorized", "send the read token of the connection: Authorization: Bearer hzt_…")
+		return
+	}
+	u, t, ok := s.apiTokenUser(w, r, tok)
+	if !ok {
+		return
+	}
+	ctx := context.WithValue(r.Context(), ctxUser, u)
+	ctx = context.WithValue(ctx, ctxAPIKey{}, t)
+	r = r.WithContext(ctx)
+	l, err := s.store.ConnectLinkByToken(ctx, t.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			apiError(w, http.StatusForbidden, "forbidden", "this token is not the read token of a FullZit connection")
+			return
+		}
+		apiFail(w, err)
+		return
+	}
+	if _, err := s.store.DeleteConnectLink(ctx, l.ID); err != nil {
+		apiFail(w, err)
+		return
+	}
+	s.apiAudit(r, "connect.end", "connect:"+strings.TrimPrefix(l.Origin, "https://"), "FullZit %s (address %s) ended its connection: its API tokens are revoked", l.Origin, l.CallerIP)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Settings → FullZit connections
+
+func (s *Server) handleConnectSettings(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.store.ConnectLinkRows(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.render(w, r, http.StatusOK, "connections", &Page{Title: "FullZit connections", Nav: "settings", Data: rows})
+}
+
+func (s *Server) handleConnectEnd(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r, "id")
+	if !ok {
+		s.notFound(w, r)
+		return
+	}
+	l, err := s.store.DeleteConnectLink(r.Context(), id)
+	if err != nil {
+		s.notFound(w, r)
+		return
+	}
+	s.audit(r, "connect.end", "connect:"+strings.TrimPrefix(l.Origin, "https://"), "connection of FullZit %s (address %s) ended: its API tokens are revoked", l.Origin, l.CallerIP)
+	s.redirect(w, r, "/settings/connect", "The FullZit connection was ended.")
+}

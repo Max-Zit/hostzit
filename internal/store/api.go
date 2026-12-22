@@ -29,14 +29,22 @@ type APIToken struct {
 	// AllowedIPs: the token works only from these addresses or networks
 	// (empty = from everywhere the admin port may be reached).
 	AllowedIPs []string
+	// Connect: a token of a FullZit connection (works only while its owner
+	// is an administrator)
+	Connect bool
 }
 
 // Scopes of API tokens. ScopeRead covers every reading call of the billing
 // API (the GETs of customers:read and usage:read) and never a write.
-var Scopes = []string{"customers:read", "customers:write", "usage:read", "sso:create", "dns:mail", ScopeRead}
+// ScopeSuspend allows only suspending and unsuspending customers.
+var Scopes = []string{"customers:read", "customers:write", ScopeSuspend, "usage:read", "sso:create", "dns:mail", ScopeRead}
 
 // ScopeRead is the read-only scope for monitoring (FullZit).
 const ScopeRead = "read"
+
+// ScopeSuspend allows exactly POST /customers/{id}/suspend and /unsuspend
+// (the action token of a FullZit connection); nothing else accepts it.
+const ScopeSuspend = "customers:suspend"
 
 // HasScope reports whether a token may do something.
 func (t *APIToken) HasScope(sc string) bool {
@@ -92,32 +100,18 @@ var ErrBadToken = errors.New("invalid API token")
 // expired (errors.Is(err, ErrBadToken) holds for it too).
 var ErrTokenExpired = fmt.Errorf("expired: %w", ErrBadToken)
 
+// ErrTokenOwner is the ErrBadToken of a FullZit connection token whose
+// owner is no longer an administrator.
+var ErrTokenOwner = fmt.Errorf("owner no longer an administrator: %w", ErrBadToken)
+
 // ErrTokenAddress: the token is valid but not allowed from this address.
 var ErrTokenAddress = errors.New("the token may not be used from this address")
 
 // CreateAPIToken makes a token for a user; the plain token is returned once.
 // allowed restricts the token to addresses or networks (nil = everywhere).
 func (s *Store) CreateAPIToken(ctx context.Context, userID int64, name string, validDays int, scopes, allowed []string) (int64, string, error) {
-	for _, sc := range scopes {
-		ok := false
-		for _, k := range Scopes {
-			ok = ok || k == sc
-		}
-		if !ok {
-			return 0, "", errors.New("unknown scope " + sc)
-		}
-	}
-	if len(scopes) == 0 {
-		return 0, "", errors.New("choose what the token may do")
-	}
-	var err error
-	if name, err = cleanName(name); err != nil {
-		return 0, "", err
-	}
-	if validDays < 0 || validDays > 3650 {
-		return 0, "", errors.New("a token can be valid for up to 3650 days (0 = no limit)")
-	}
-	if allowed, err = CleanTokenAddresses(allowed); err != nil {
+	name, allowed, err := checkToken(name, validDays, scopes, allowed)
+	if err != nil {
 		return 0, "", err
 	}
 	var n int
@@ -128,15 +122,80 @@ func (s *Store) CreateAPIToken(ctx context.Context, userID int64, name string, v
 		return 0, "", errors.New("at most 20 API tokens per user")
 	}
 	tok := APITokenPrefix + auth.RandomToken(30)
-	var exp *time.Time
-	if validDays > 0 {
-		t := s.now().AddDate(0, 0, validDays)
-		exp = &t
-	}
 	var id int64
 	err = s.db.QueryRow(ctx, `INSERT INTO api_tokens(user_id, name, token_hash, expires_at, created_at, scopes, allowed_ips) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		userID, name, auth.HashToken("api", tok), exp, s.now(), scopes, allowed).Scan(&id)
+		userID, name, auth.HashToken("api", tok), s.tokenExpiry(validDays), s.now(), scopes, allowed).Scan(&id)
 	return id, tok, err
+}
+
+// checkToken checks the scopes, name, lifetime and addresses of a new or
+// renewed token and returns the cleaned name and addresses.
+func checkToken(name string, validDays int, scopes, allowed []string) (string, []string, error) {
+	for _, sc := range scopes {
+		ok := false
+		for _, k := range Scopes {
+			ok = ok || k == sc
+		}
+		if !ok {
+			return "", nil, errors.New("unknown scope " + sc)
+		}
+	}
+	if len(scopes) == 0 {
+		return "", nil, errors.New("choose what the token may do")
+	}
+	var err error
+	if name, err = cleanName(name); err != nil {
+		return "", nil, err
+	}
+	if validDays < 0 || validDays > 3650 {
+		return "", nil, errors.New("a token can be valid for up to 3650 days (0 = no limit)")
+	}
+	if allowed, err = CleanTokenAddresses(allowed); err != nil {
+		return "", nil, err
+	}
+	return name, allowed, nil
+}
+
+// tokenExpiry is the end of a token valid for validDays (nil = no limit).
+func (s *Store) tokenExpiry(validDays int) *time.Time {
+	if validDays <= 0 {
+		return nil
+	}
+	t := s.now().AddDate(0, 0, validDays)
+	return &t
+}
+
+// RenewAPIToken gives the token with id a new secret, owner, name, scopes,
+// addresses and lifetime but keeps its identity, so that what hangs on the
+// token id (stored idempotency answers) stays with it: a FullZit
+// connection made again. The plain token is returned once; ErrNotFound
+// when the token no longer exists.
+func (s *Store) RenewAPIToken(ctx context.Context, id, userID int64, name string, validDays int, scopes, allowed []string) (string, error) {
+	name, allowed, err := checkToken(name, validDays, scopes, allowed)
+	if err != nil {
+		return "", err
+	}
+	tok := APITokenPrefix + auth.RandomToken(30)
+	tag, err := s.db.Exec(ctx, `UPDATE api_tokens SET user_id=$2, name=$3, token_hash=$4, expires_at=$5, created_at=$6, scopes=$7, allowed_ips=$8 WHERE id=$1`,
+		id, userID, name, auth.HashToken("api", tok), s.tokenExpiry(validDays), s.now(), scopes, allowed)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", ErrNotFound
+	}
+	return tok, nil
+}
+
+// APIToken returns a token by id (without its secret).
+func (s *Store) APIToken(ctx context.Context, id int64) (*APIToken, error) {
+	var t APIToken
+	err := s.db.QueryRow(ctx, `SELECT id, user_id, name, created_at, expires_at, last_used, last_ip, scopes, allowed_ips FROM api_tokens WHERE id=$1`, id).
+		Scan(&t.ID, &t.UserID, &t.Name, &t.CreatedAt, &t.ExpiresAt, &t.LastUsed, &t.LastIP, &t.Scopes, &t.AllowedIPs)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return &t, nil
 }
 
 // APITokens lists a user's tokens.
@@ -187,8 +246,8 @@ func (s *Store) UserByAPIToken(ctx context.Context, token, ip string) (*User, *A
 		return nil, nil, ErrBadToken
 	}
 	var t APIToken
-	err := s.db.QueryRow(ctx, `SELECT id, user_id, name, created_at, expires_at, scopes, allowed_ips FROM api_tokens WHERE token_hash=$1`, auth.HashToken("api", token)).
-		Scan(&t.ID, &t.UserID, &t.Name, &t.CreatedAt, &t.ExpiresAt, &t.Scopes, &t.AllowedIPs)
+	err := s.db.QueryRow(ctx, `SELECT id, user_id, name, created_at, expires_at, scopes, allowed_ips, connect FROM api_tokens WHERE token_hash=$1`, auth.HashToken("api", token)).
+		Scan(&t.ID, &t.UserID, &t.Name, &t.CreatedAt, &t.ExpiresAt, &t.Scopes, &t.AllowedIPs, &t.Connect)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, ErrBadToken
 	}
@@ -204,6 +263,9 @@ func (s *Store) UserByAPIToken(ctx context.Context, token, ip string) (*User, *A
 	u, err := s.UserByID(ctx, t.UserID)
 	if err != nil || u.Disabled {
 		return nil, nil, ErrBadToken
+	}
+	if t.Connect && !u.IsAdmin() {
+		return nil, nil, ErrTokenOwner
 	}
 	_, _ = s.db.Exec(ctx, `UPDATE api_tokens SET last_used=$2, last_ip=$3 WHERE id=$1`, t.ID, s.now(), truncate(ip, 64))
 	return u, &t, nil

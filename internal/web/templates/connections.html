@@ -1,0 +1,27 @@
+{{template "app" .}}
+{{define "content"}}
+<h1>{{.T "Settings"}}</h1>
+<div class="settings">
+{{template "settingstabs" .}}
+<div class="settings-body">
+<section class="panel" id="connections">
+  <h2>{{template "icon" "link"}}{{.T "FullZit connections"}}</h2>
+  <p class="muted small">{{.T "FullZit connects with one click: it opens a page of this panel, an administrator allows it there, and FullZit receives API tokens of that administrator without copying. A FullZit listed here is known; any other address must be typed by the administrator who allows it."}}</p>
+  {{if .Data}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{.T "Address"}}</th><th>{{.T "Rights"}}</th><th>{{.T "Allowed by"}}</th><th>{{.T "Since"}}</th><th>{{.T "Valid until"}}</th><th>{{.T "Last used"}}</th><th></th></tr></thead>
+    <tbody>{{range .Data}}<tr>
+      <td><b class="mono">{{.Origin}}</b>{{with .Name}}<br><small class="muted">{{.}}</small>{{end}}<br><small class="muted mono">{{.CallerIP}}</small></td>
+      <td class="small">{{if .Action}}{{$.T "read, carry out actions"}}{{else}}{{$.T "read"}}{{end}}</td>
+      <td>{{.ApprovedBy}}<br><small class="muted">{{$.Time .ApprovedAt}}</small></td>
+      <td class="small">{{$.Time .CreatedAt}}</td>
+      <td class="small">{{with .ExpiresAt}}{{$.Time .}}{{else}}—{{end}}</td>
+      <td class="small">{{with .LastUsed}}{{$.Ago .}}{{else}}{{$.T "never"}}{{end}}</td>
+      <td class="actions"><form method="post" action="/settings/connect/{{.ID}}/end" data-confirm="{{$.T "End the connection of %s? Its API tokens are revoked at once." .Origin}}"><button class="ghost sm">{{$.T "End"}}</button></form></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">{{.T "No FullZit is connected."}}</p>{{end}}
+</section>
+</div>
+</div>
+{{end}}
