@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,10 +19,15 @@ var siteProbes = []string{"https://127.0.0.1", "http://127.0.0.1"}
 // server error or WordPress's "critical error" page. Redirects (to www,
 // to another page) count as healthy; an unreachable site does not.
 func (s *Server) siteHealthy(ctx context.Context, domain string) bool {
+	return s.siteHealthyPath(ctx, domain, "/")
+}
+
+// siteHealthyPath is siteHealthy for one page (path with query).
+func (s *Server) siteHealthyPath(ctx context.Context, domain, page string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, base := range siteProbes {
-		ok, answered := probeSite(ctx, base, domain)
+		ok, answered := probeSite(ctx, base, domain, page)
 		if answered {
 			return ok
 		}
@@ -29,8 +35,8 @@ func (s *Server) siteHealthy(ctx context.Context, domain string) bool {
 	return false
 }
 
-func probeSite(ctx context.Context, base, domain string) (ok, answered bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/", nil)
+func probeSite(ctx context.Context, base, domain, page string) (ok, answered bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+page, nil)
 	if err != nil {
 		return false, false
 	}
@@ -49,4 +55,36 @@ func probeSite(ctx context.Context, base, domain string) (ok, answered bool) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	return resp.StatusCode < 500 && !strings.Contains(string(b), "There has been a critical error on this website"), true
+}
+
+// wpRecheckPause and wpRechecks: after an update a site gets this many
+// checks, this far apart, before it counts as broken. One check alone
+// rolled back updates when the first request after the update hit a cold
+// PHP worker or a plugin finishing its own database upgrade.
+const (
+	wpRecheckPause = 10 * time.Second
+	wpRechecks     = 3
+)
+
+// siteHealthyAfterUpdate checks a site up to wpRechecks times (each with
+// a query that the page cache has not seen) and tells whether any check
+// was healthy.
+func (s *Server) siteHealthyAfterUpdate(ctx context.Context, domain string) bool {
+	pause := wpRecheckPause
+	if s.wpRecheckDelay > 0 {
+		pause = s.wpRecheckDelay
+	}
+	for i := range wpRechecks {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return true // stopped: no rollback on a guess
+			case <-time.After(pause):
+			}
+		}
+		if s.siteHealthyPath(ctx, domain, "/?hz-check="+strconv.FormatInt(time.Now().UnixNano(), 36)) {
+			return true
+		}
+	}
+	return false
 }

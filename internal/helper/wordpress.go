@@ -2,9 +2,13 @@ package helper
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"path"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/max-zit/hostzit/internal/hosting"
 )
@@ -172,8 +176,21 @@ type copyArgs struct {
 
 var keepRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
+// copyLocks serialises site.copy per account: two copies into the same
+// account at once would swap each other's folders.
+var copyLocks sync.Map // account -> *sync.Mutex
+
+func lockCopy(account string) func() {
+	m, _ := copyLocks.LoadOrStore(account, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // siteCopy replaces the folder To with a copy of From, as the account in
-// its cage; the files named in Keep stay as they were in To.
+// its cage; the files named in Keep stay as they were in To. The copy is
+// made next to To first (To.hz-new-<random>) and swapped in only when it
+// is complete, so a copy that fails (disk quota full) leaves To as it was.
 func (h *Helper) siteCopy(ctx context.Context, a copyArgs) (any, error) {
 	if err := hosting.ValidAccount(a.Account); err != nil {
 		return nil, userErr(err.Error())
@@ -184,34 +201,65 @@ func (h *Helper) siteCopy(ctx context.Context, a copyArgs) (any, error) {
 		strings.HasPrefix(to+"/", from+"/") || strings.HasPrefix(from+"/", to+"/") {
 		return nil, userErr("both folders must be separate folders inside sites/")
 	}
+	for _, k := range a.Keep {
+		if !keepRE.MatchString(k) || k == "." || k == ".." {
+			return nil, userErr("invalid file name")
+		}
+	}
+	defer lockCopy(a.Account)()
 	home := hosting.HomeDir(a.Account)
-	tmp := home + "/.hz-keep"
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
+	}
+	suffix := hex.EncodeToString(rnd[:])
+	dst := home + "/" + to
+	fresh := dst + ".hz-new-" + suffix
+	old := dst + ".hz-old-" + suffix
 	run := func(argv ...string) error {
 		out, err := h.inCage(ctx, a.Account, nil, argv...)
 		if err != nil {
-			return userErr(argv[0] + ": " + tail(string(out)+" "+err.Error(), 300))
+			return userErr(path.Base(argv[0]) + ": " + tail(string(out)+" "+err.Error(), 300))
 		}
 		return nil
 	}
-	_ = run("/usr/bin/rm", "-rf", tmp)
-	if err := run("/usr/bin/mkdir", "-p", tmp, home+"/"+to); err != nil {
+	drop := func(p string) { _, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-rf", "--", p) }
+	if err := run("/usr/bin/mkdir", "-p", "--", path.Dir(dst)); err != nil {
 		return nil, err
 	}
+	if err := run("/usr/bin/cp", "-a", "--", home+"/"+from, fresh); err != nil {
+		drop(fresh)
+		return nil, userErr("the copy could not be made (is the account's disk space full?); nothing was changed: " + err.Error())
+	}
+	// the kept files of To go into the new copy (copied, so To stays whole
+	// until the swap)
 	for _, k := range a.Keep {
-		if !keepRE.MatchString(k) {
-			return nil, userErr("invalid file name")
+		drop(fresh + "/" + k)
+		if !h.Sys.Exists(dst + "/" + k) {
+			continue
 		}
-		_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/mv", home+"/"+to+"/"+k, tmp+"/"+k)
+		if err := run("/usr/bin/cp", "-a", "--", dst+"/"+k, fresh+"/"+k); err != nil {
+			drop(fresh)
+			return nil, userErr("could not keep " + k + "; nothing was changed: " + err.Error())
+		}
 	}
-	if err := run("/usr/bin/rm", "-rf", home+"/"+to); err != nil {
+	// the swap: To aside, the copy in, the old To away
+	hadOld := h.Sys.Exists(dst)
+	if hadOld {
+		if err := run("/usr/bin/mv", "-T", "--", dst, old); err != nil {
+			drop(fresh)
+			return nil, err
+		}
+	}
+	if err := run("/usr/bin/mv", "-T", "--", fresh, dst); err != nil {
+		if hadOld {
+			_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "-T", "--", old, dst)
+		}
+		drop(fresh)
 		return nil, err
 	}
-	if err := run("/usr/bin/cp", "-a", home+"/"+from, home+"/"+to); err != nil {
-		return nil, err
+	if hadOld {
+		drop(old)
 	}
-	for _, k := range a.Keep {
-		_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "-f", tmp+"/"+k, home+"/"+to+"/"+k)
-	}
-	_ = run("/usr/bin/rm", "-rf", tmp)
 	return nil, nil
 }

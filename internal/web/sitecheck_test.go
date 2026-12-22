@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/max-zit/hostzit/internal/store"
 )
@@ -89,6 +90,7 @@ func TestWPUpdateRollback(t *testing.T) {
 		t.Fatal("restored after a good update")
 	}
 	// the update breaks the site: the snapshot from before comes back
+	e.srv.wpRecheckDelay = time.Millisecond
 	e.srv.wpAfterUpdate = func() { broken.Store(true) }
 	err = e.srv.updateWP(ctx, "test", c, in, false)
 	if err == nil || !strings.Contains(err.Error(), "snapshot from before was restored") {

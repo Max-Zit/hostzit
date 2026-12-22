@@ -398,31 +398,100 @@ func (s *Server) handleWPCheck(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, back, "Checked.")
 }
 
-// snapshotWP saves a copy before a risky change.
+// Notes of the snapshots the panel makes by itself (shown translated).
+const (
+	noteBeforeUpdate = "before update"
+	noteBeforePush   = "before push from staging"
+	noteByHand       = "by hand"
+)
+
+// keepAutoSnapshots is how many automatic snapshots each install keeps
+// (the newest); older ones are deleted, file and row. Without it the
+// snapshots before every nightly update filled the account's disk until
+// the next snapshot, and with it every update, failed for good.
+const keepAutoSnapshots = 3
+
+// errSnapshotQuota: the snapshot did not fit into the account's disk space.
+var errSnapshotQuota = errors.New("the snapshot could not be made because the account's disk space is full; delete old snapshots or files in ~/backups, or ask for more disk space")
+
+// isQuotaErr tells whether a helper error comes from a full disk or quota.
+func isQuotaErr(err error) bool {
+	m := strings.ToLower(storeErr(err))
+	return strings.Contains(m, "disk quota exceeded") || strings.Contains(m, "no space left on device")
+}
+
+// snapshotWP saves a copy before a risky change. Snapshots made by the
+// panel itself (every note but "by hand") count as automatic and are
+// pruned to the newest keepAutoSnapshots.
 func (s *Server) snapshotWP(ctx context.Context, by string, c *store.Customer, in *store.WPInstall, note string) (string, error) {
+	auto := note != noteByHand
+	if auto {
+		// room first: the old automatic snapshots may be what filled the disk
+		s.pruneSnapshots(ctx, by, c, in.ID, keepAutoSnapshots)
+	}
 	name := fmt.Sprintf("wp-%d-%s", in.ID, s.now().UTC().Format("20060102-150405"))
 	var res struct {
 		File string `json:"file"`
 		Size int64  `json:"size"`
 	}
 	if err := s.call(ctx, by, "wp.snapshot", map[string]string{"account": c.Username, "path": in.Path, "name": name}, &res); err != nil {
-		return "", err
+		if isQuotaErr(err) {
+			return "", errSnapshotQuota
+		}
+		return "", fmt.Errorf("the snapshot could not be made: %s", storeErr(err))
 	}
-	return name, s.store.AddWPSnapshot(ctx, &store.WPSnapshot{InstallID: in.ID, File: res.File, SizeB: res.Size, Note: note})
+	if err := s.store.AddWPSnapshot(ctx, &store.WPSnapshot{InstallID: in.ID, File: res.File, SizeB: res.Size, Note: note, Auto: auto}); err != nil {
+		return name, err
+	}
+	if auto {
+		s.pruneSnapshots(ctx, by, c, in.ID, keepAutoSnapshots)
+	}
+	return name, nil
+}
+
+// pruneSnapshots deletes the automatic snapshots of an install beyond the
+// newest keep (the file in ~/backups and the row). Snapshots made by hand
+// are never touched. A file another kept snapshot still names stays.
+func (s *Server) pruneSnapshots(ctx context.Context, by string, c *store.Customer, installID int64, keep int) {
+	list, err := s.store.WPSnapshots(ctx, installID)
+	if err != nil {
+		return
+	}
+	kept := map[string]bool{}
+	var drop []*store.WPSnapshot
+	n := 0
+	for _, x := range list { // newest first
+		if x.Auto && n >= keep {
+			drop = append(drop, x)
+			continue
+		}
+		if x.Auto {
+			n++
+		}
+		kept[x.File] = true
+	}
+	for _, x := range drop {
+		if !kept[x.File] && strings.HasPrefix(x.File, "backups/") {
+			if _, err := s.worker2(ctx, by, c, "delete", x.File); err != nil {
+				s.log.Warn("old snapshot file not deleted", "account", c.Username, "file", x.File, "err", err)
+			}
+		}
+		_ = s.store.DeleteWPSnapshot(ctx, x.ID)
+	}
 }
 
 // updateWP makes a snapshot and updates core (minor or all), plugins and
 // themes; the page cache is cleared afterwards.
 func (s *Server) updateWP(ctx context.Context, by string, c *store.Customer, in *store.WPInstall, minorOnly bool) (result error) {
 	healthyBefore := s.siteHealthy(ctx, in.Domain)
-	snap, err := s.snapshotWP(ctx, by, c, in, "before update")
+	snap, err := s.snapshotWP(ctx, by, c, in, noteBeforeUpdate)
 	if err != nil {
-		return fmt.Errorf("snapshot: %w", err)
+		return err
 	}
 	defer func() {
 		// a site that worked before and fails after the update gets the
 		// snapshot back (a plugin update that breaks the site)
-		if !healthyBefore || s.siteHealthy(ctx, in.Domain) {
+		if !healthyBefore || s.siteHealthyAfterUpdate(ctx, in.Domain) {
 			return
 		}
 		if rerr := s.call(ctx, by, "wp.restore", map[string]string{"account": c.Username, "path": in.Path, "name": snap}, nil); rerr != nil {
@@ -633,7 +702,7 @@ func (s *Server) handleWPSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := "/wordpress/" + strconv.FormatInt(in.ID, 10)
-	if _, err := s.snapshotWP(r.Context(), actor(r), c, in, "by hand"); err != nil {
+	if _, err := s.snapshotWP(r.Context(), actor(r), c, in, noteByHand); err != nil {
 		s.redirectErr(w, r, back, storeErr(err))
 		return
 	}

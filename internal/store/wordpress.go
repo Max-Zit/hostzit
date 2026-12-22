@@ -143,17 +143,20 @@ type WPSnapshot struct {
 	File      string
 	SizeB     int64
 	Note      string
+	// Auto: made by the panel (before an update or a push), pruned to
+	// the newest few; snapshots made by hand stay until deleted.
+	Auto      bool
 	CreatedAt time.Time
 }
 
 // AddWPSnapshot records a snapshot.
 func (s *Store) AddWPSnapshot(ctx context.Context, x *WPSnapshot) error {
-	return s.db.QueryRow(ctx, `INSERT INTO wp_snapshots(install_id, file, size_b, note) VALUES($1,$2,$3,$4) RETURNING id, created_at`, x.InstallID, x.File, x.SizeB, truncate(x.Note, 200)).Scan(&x.ID, &x.CreatedAt)
+	return s.db.QueryRow(ctx, `INSERT INTO wp_snapshots(install_id, file, size_b, note, auto) VALUES($1,$2,$3,$4,$5) RETURNING id, created_at`, x.InstallID, x.File, x.SizeB, truncate(x.Note, 200), x.Auto).Scan(&x.ID, &x.CreatedAt)
 }
 
 // WPSnapshots lists the snapshots of an install, newest first.
 func (s *Store) WPSnapshots(ctx context.Context, installID int64) ([]*WPSnapshot, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, install_id, file, size_b, note, created_at FROM wp_snapshots WHERE install_id=$1 ORDER BY created_at DESC`, installID)
+	rows, err := s.db.Query(ctx, `SELECT id, install_id, file, size_b, note, auto, created_at FROM wp_snapshots WHERE install_id=$1 ORDER BY created_at DESC, id DESC`, installID)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +164,7 @@ func (s *Store) WPSnapshots(ctx context.Context, installID int64) ([]*WPSnapshot
 	var out []*WPSnapshot
 	for rows.Next() {
 		x := &WPSnapshot{}
-		if err := rows.Scan(&x.ID, &x.InstallID, &x.File, &x.SizeB, &x.Note, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.ID, &x.InstallID, &x.File, &x.SizeB, &x.Note, &x.Auto, &x.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, x)

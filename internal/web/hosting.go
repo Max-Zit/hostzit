@@ -417,6 +417,14 @@ func (s *Server) setStatus(ctx context.Context, by string, c *store.Customer, st
 			errs = append(errs, err)
 		}
 	}
+	// cron jobs run only for active accounts (applyCron disables them
+	// otherwise): a suspended or moved account stops its timers, an
+	// unsuspended one gets them back
+	if jobs, _ := s.store.CronJobs(ctx, c.ID); len(jobs) > 0 {
+		if err := s.applyCron(ctx, by, c); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -675,4 +683,41 @@ func (s *Server) deleteSite(ctx context.Context, by string, x *store.Site, args 
 		return fmt.Errorf("%w: %w", errSiteRowKept, err)
 	}
 	return nil
+}
+
+// folderUsedBy names another website of the same account whose document
+// root lies inside the folder of x (sites/<domain>), or "" when there is
+// none. Deleting that folder would take the other website's files too.
+func (s *Server) folderUsedBy(ctx context.Context, x *store.Site) (string, error) {
+	sites, err := s.store.Sites(ctx, x.CustomerID)
+	if err != nil {
+		return "", err
+	}
+	dir := hosting.SiteDir(x.Domain)
+	for _, o := range sites {
+		if o.ID != x.ID && (o.DocRoot == dir || strings.HasPrefix(o.DocRoot, dir+"/")) {
+			return o.Domain, nil
+		}
+	}
+	return "", nil
+}
+
+// applyCustomerAndSites applies an account and then each of its websites:
+// after a package change, whose upload size is part of every site's web
+// server configuration.
+func (s *Server) applyCustomerAndSites(ctx context.Context, by string, c *store.Customer) error {
+	if err := s.applyCustomer(ctx, by, c); err != nil {
+		return err
+	}
+	sites, err := s.store.Sites(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, x := range sites {
+		if err := s.applySite(ctx, by, x, false); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", x.Domain, err))
+		}
+	}
+	return errors.Join(errs...)
 }

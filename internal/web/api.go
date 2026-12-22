@@ -546,7 +546,7 @@ func (s *Server) apiCustomerPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, _ = s.store.CustomerByID(r.Context(), c.ID)
-	if err := s.applyCustomer(r.Context(), apiActor(r), c); err != nil {
+	if err := s.applyCustomerAndSites(r.Context(), apiActor(r), c); err != nil {
 		apiError(w, http.StatusBadGateway, "internal", storeErr(err))
 		return
 	}
