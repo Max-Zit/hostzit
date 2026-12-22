@@ -44,7 +44,7 @@ type dumpScan struct {
 const dumpLineLimit = 16 << 20
 
 var (
-	definerRE = regexp.MustCompile("(?i)\\bDEFINER\\s*=\\s*")
+	definerRE = regexp.MustCompile(`(?i)\bDEFINER\s*=\s*`)
 	// a quoted or bare name, then @, then a quoted or bare host
 	definerValRE  = regexp.MustCompile("^(?:`((?:[^`]|``)*)`|'((?:[^'\\\\]|\\\\.|'')*)'|([A-Za-z0-9_$.-]+))\\s*@\\s*(?:`((?:[^`]|``)*)`|'((?:[^'\\\\]|\\\\.|'')*)'|([A-Za-z0-9_$.%-]+))")
 	currentUserRE = regexp.MustCompile(`(?i)^CURRENT_USER(\s*\(\s*\))?`)
