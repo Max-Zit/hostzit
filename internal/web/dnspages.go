@@ -49,12 +49,15 @@ func (s *Server) handleZoneCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := s.store.PackageByID(r.Context(), c.PackageID)
+	unlock := s.lockLimits(c.ID) // count and insert as one step
 	_, _, zones, _ := s.store.CountFor(r.Context(), c.ID)
 	if p != nil && s.hostingSettings(r.Context()).Mode != "dedicated" && zones >= p.MaxZones {
+		unlock()
 		s.redirectErr(w, r, "/dns", translate(s.lang(r, userFrom(r)), "The package allows %d DNS zones.", p.MaxZones))
 		return
 	}
 	z, err := s.store.CreateZone(r.Context(), c.ID, dom, s.defaultRecords(r.Context()))
+	unlock()
 	if err != nil {
 		s.redirectErr(w, r, "/dns", storeErr(err))
 		return

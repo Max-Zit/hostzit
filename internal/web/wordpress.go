@@ -218,6 +218,8 @@ func (s *Server) handleWPInstall(w http.ResponseWriter, r *http.Request) {
 // and runs the installer, all as the account inside its cage.
 func (s *Server) installWP(ctx context.Context, by string, c *store.Customer, x *store.Site, title, user, email, locale, pw string) (*store.WPInstall, error) {
 	p, _ := s.store.PackageByID(ctx, c.PackageID)
+	unlock := s.lockLimits(c.ID) // count, name and insert as one step
+	defer func() { unlock() }()
 	_, dbs, _, _ := s.store.CountFor(ctx, c.ID)
 	if p != nil && s.hostingSettings(ctx).Mode != "dedicated" && dbs >= p.MaxDBs {
 		return nil, fmt.Errorf("the package allows %d databases; WordPress needs one more", p.MaxDBs)
@@ -245,6 +247,8 @@ func (s *Server) installWP(ctx context.Context, by string, c *store.Customer, x 
 	if err := s.store.AddDatabase(ctx, c.ID, dbName); err != nil {
 		return nil, err
 	}
+	unlock()
+	unlock = func() {}
 	dbPW := auth.RandomToken(24)
 	if err := s.call(ctx, by, "db.create", map[string]string{"account": c.Username, "name": dbName}, nil); err != nil {
 		return nil, err

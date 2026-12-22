@@ -85,7 +85,12 @@ type Server struct {
 	ezAsked   sync.Map // customer UUID → when applyCustomer last asked the EmailZit servers
 	jobs      sync.WaitGroup
 	applyMu   sync.Map // customer id → *sync.Mutex (one change at a time per account)
-	csp       cspCache
+	// limitMu: customer id → *sync.Mutex held around "count, then insert"
+	// of the package limits (websites, databases, zones, applications, Git)
+	limitMu sync.Map
+	// backupBusy: customer id → an account backup (panel or API) is running
+	backupBusy sync.Map
+	csp        cspCache
 	// releaseCheck replaces the helper's signed release check (tests).
 	releaseCheck func(ctx context.Context, u UpdateSettings, current string) (map[string]any, error)
 	// checkingRelease: an automatic release check is running

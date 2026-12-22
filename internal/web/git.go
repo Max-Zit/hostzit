@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -69,15 +70,17 @@ func (s *Server) handleGitCreate(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/git", err.Error())
 		return
 	}
-	if list, _ := s.store.GitRepos(r.Context(), c.ID); len(list) >= 20 {
-		s.redirectErr(w, r, "/git", "At most 20 repositories per account.")
-		return
-	}
-	if err := s.call(r.Context(), actor(r), "git.setup", map[string]any{"account": c.Username, "repo": gitSpec(g)}, nil); err != nil {
-		s.redirectErr(w, r, "/git", storeErr(err))
-		return
-	}
-	if err := s.store.SaveGitRepo(r.Context(), g); err != nil {
+	// count and insert as one step (parallel requests must not both pass)
+	if err := func() error {
+		defer s.lockLimits(c.ID)()
+		if list, _ := s.store.GitRepos(r.Context(), c.ID); len(list) >= maxGitRepos {
+			return errTooManyRepos
+		}
+		if err := s.call(r.Context(), actor(r), "git.setup", map[string]any{"account": c.Username, "repo": gitSpec(g)}, nil); err != nil {
+			return err
+		}
+		return s.store.SaveGitRepo(r.Context(), g)
+	}(); err != nil {
 		s.redirectErr(w, r, "/git", storeErr(err))
 		return
 	}
@@ -164,6 +167,12 @@ func (s *Server) handleGitUpdate(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "git.update", "customer:"+c.Username, "repository %s (%s → %s)", g.Name, g.Branch, g.Target)
 	s.redirect(w, r, back, "Saved.")
 }
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errTooManyRepos = errors.New("At most 20 repositories per account.")
+
+// maxGitRepos is the number of repositories an account can have.
+const maxGitRepos = 20
 
 // gitBusy keeps one deployment per repository at a time.
 var gitBusy sync.Map

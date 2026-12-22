@@ -193,6 +193,34 @@ func TestOIDCProvider(t *testing.T) {
 	if len(extra.AMR) != 0 || extra.Username != "shop" {
 		t.Fatalf("acting administrator's token claims %v for %s", extra.AMR, extra.Username)
 	}
+	// a one-time link of the billing system: a full session (SSO works as
+	// before), but no sign-in method is claimed either
+	ssoTok, _, err := e.st.CreateSSOLink(ctx, cust.UserID, "api:portal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := e.client(e.panel.URL)
+	if st, _, _ := b.get("/sso/" + ssoTok); st != http.StatusSeeOther {
+		t.Fatal("billing sso link refused")
+	}
+	b.page("/") // signed in
+	_, _, loc = b.get(authURL)
+	lu, _ = url.Parse(loc)
+	form = url.Values{"grant_type": {"authorization_code"}, "code": {lu.Query().Get("code")}, "redirect_uri": {redirect}, "code_verifier": {verifier}}
+	if st, out = token(form, "emailzit", secret); st != http.StatusOK {
+		t.Fatalf("token for a billing sso session: %d %v", st, out)
+	}
+	tok, err = jwt.ParseSigned(out["id_token"].(string), []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra.AMR = nil
+	if err := tok.Claims(keys[0].Key, &std, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if len(extra.AMR) != 0 || extra.Username != "shop" {
+		t.Fatalf("billing sso token claims %v for %s", extra.AMR, extra.Username)
+	}
 	// switched off: no client any more
 	a.ok("/settings/emailzit/sso", url.Values{"off": {"on"}})
 	if st, _, _ := c.get(authURL); st != http.StatusBadRequest {

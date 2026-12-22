@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -80,6 +81,9 @@ func parseEnv(text string) map[string]string {
 	return env
 }
 
+//lint:ignore ST1005 a message for the page, translated as written
+var errNoMoreApps = errors.New("Your package allows no more applications.")
+
 func (s *Server) handleAppCreate(w http.ResponseWriter, r *http.Request) {
 	c := s.me(w, r)
 	if c == nil {
@@ -92,20 +96,22 @@ func (s *Server) handleAppCreate(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	list, _ := s.store.Apps(r.Context(), c.ID)
-	if len(list) >= acct.Limits.Apps {
-		s.redirectErr(w, r, "/apps", "Your package allows no more applications.")
-		return
-	}
 	if err := a.Spec().Validate(); err != nil {
 		s.redirectErr(w, r, "/apps", err.Error())
 		return
 	}
-	if err := s.fileReq(r.Context(), actor(r), c, helper.WorkerReq{Op: "mkdir", Path: a.Root}); err != nil {
-		s.redirectErr(w, r, "/apps", storeErr(err))
-		return
-	}
-	if err := s.store.SaveApp(r.Context(), a); err != nil {
+	// count and insert as one step (parallel requests must not both pass)
+	if err := func() error {
+		defer s.lockLimits(c.ID)()
+		list, _ := s.store.Apps(r.Context(), c.ID)
+		if len(list) >= acct.Limits.Apps {
+			return errNoMoreApps
+		}
+		if err := s.fileReq(r.Context(), actor(r), c, helper.WorkerReq{Op: "mkdir", Path: a.Root}); err != nil {
+			return err
+		}
+		return s.store.SaveApp(r.Context(), a)
+	}(); err != nil {
 		s.redirectErr(w, r, "/apps", storeErr(err))
 		return
 	}

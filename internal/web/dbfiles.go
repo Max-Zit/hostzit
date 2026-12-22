@@ -64,12 +64,16 @@ func (s *Server) handleDatabaseCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := s.store.PackageByID(r.Context(), c.PackageID)
+	unlock := s.lockLimits(c.ID) // count and insert as one step
 	_, dbs, _, _ := s.store.CountFor(r.Context(), c.ID)
 	if p != nil && s.hostingSettings(r.Context()).Mode != "dedicated" && dbs >= p.MaxDBs {
+		unlock()
 		s.redirectErr(w, r, "/databases", translate(s.lang(r, userFrom(r)), "The package allows %d databases.", p.MaxDBs))
 		return
 	}
-	if err := s.store.AddDatabase(r.Context(), c.ID, name); err != nil {
+	err = s.store.AddDatabase(r.Context(), c.ID, name)
+	unlock()
+	if err != nil {
 		s.redirectErr(w, r, "/databases", storeErr(err))
 		return
 	}

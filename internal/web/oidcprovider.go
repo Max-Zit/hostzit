@@ -246,10 +246,10 @@ func (s *Server) handleOIDCAuthorize(w http.ResponseWriter, r *http.Request) {
 	if u.TOTPEnabled {
 		amr = append(amr, "otp")
 	}
-	if x := sessionFrom(r); x != nil && x.ActingAdmin != "" {
-		// "log in as": an administrator opened the panel with a one-time
-		// link; the customer gave neither password nor code, so no method
-		// is claimed (a client must not skip its own second factor)
+	if x := sessionFrom(r); x != nil && (x.ActingAdmin != "" || x.SSO) {
+		// "log in as" or a one-time link of the billing system: the
+		// customer gave neither password nor code, so no method is claimed
+		// (a client must not skip its own second factor)
 		amr = []string{}
 	}
 	code := auth.RandomToken(32)

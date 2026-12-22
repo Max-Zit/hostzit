@@ -47,7 +47,9 @@ func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(by, "admin:") {
 		tok, err = s.store.CreateActingSession(r.Context(), u.ID, strings.TrimPrefix(by, "admin:"), life, clientIP(r), r.UserAgent())
 	} else {
-		tok, _, err = s.store.CreateSession(r.Context(), u.ID, store.StageFull, life, clientIP(r), r.UserAgent())
+		// marked: the customer typed no password and no code (see the
+		// OIDC provider's amr claim)
+		tok, err = s.store.CreateSSOSession(r.Context(), u.ID, life, clientIP(r), r.UserAgent())
 	}
 	if err != nil {
 		s.serverError(w, r, err)

@@ -75,7 +75,7 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 		s.guard.success(ip, u.Username)
 		return "password", nil
 	}
-	if x := sessionFrom(r); x != nil && x.ActingAdmin == "" && s.now().Sub(x.CreatedAt) <= freshSignIn {
+	if x := sessionFrom(r); x != nil && x.ActingAdmin == "" && !x.SSO && s.now().Sub(x.CreatedAt) <= freshSignIn {
 		return "recent sign-in", nil
 	}
 	return "", errStepUpPassword
