@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -69,4 +70,69 @@ func TestUpgradeConfigs(t *testing.T) {
 	if e.hp.called("account.apply") || e.hp.called("site.apply") {
 		t.Fatalf("written again: %v", e.hp.calls)
 	}
+}
+
+// A customer whose account apply fails still gets its sites written; the
+// generation is recorded only when everything worked, and the next start
+// writes only the customers that failed.
+func TestUpgradeConfigsRetriesFailed(t *testing.T) {
+	e, a, shop, sc := logicEnv(t)
+	a.ok("/customers/new", url.Values{"username": {"blog"}, "package": {"1"}, "domain": {"blog.example.com"}, "password": {"blog password 123"}})
+	e.srv.Wait()
+	ctx := context.Background()
+	_ = e.st.DeleteSetting(ctx, settingConfGen)
+	reset := func(fail func(op, args string) error) {
+		sc.mu.Lock()
+		sc.calls, sc.fail = nil, fail
+		sc.mu.Unlock()
+	}
+	reset(func(op, args string) error {
+		if op == "account.apply" && strings.Contains(args, `"name":"shop"`) {
+			return errors.New("broken")
+		}
+		return nil
+	})
+	e.srv.upgradeConfigs(ctx)
+	e.srv.Wait()
+	if !sc.has("site.apply", "shop.example.com") || !sc.has("site.apply", "blog.example.com") {
+		t.Fatalf("sites of the failed account not written: %v", sc.calls)
+	}
+	var gen int
+	_ = e.st.GetSetting(ctx, settingConfGen, &gen)
+	var pending confPending
+	_ = e.st.GetSetting(ctx, settingConfGenPending, &pending)
+	if gen != 0 || pending.Gen != confGen || len(pending.Customers) != 1 || pending.Customers[0] != shop.ID {
+		t.Fatalf("generation %d, pending %+v", gen, pending)
+	}
+	// next start: only shop, and now it works
+	reset(nil)
+	e.srv.upgradeConfigs(ctx)
+	e.srv.Wait()
+	sc.mu.Lock()
+	for _, c := range sc.calls {
+		if strings.HasPrefix(c, "account.apply") && !strings.Contains(c, `"name":"shop"`) {
+			t.Errorf("another account written again: %s", c)
+		}
+	}
+	sc.mu.Unlock()
+	if sc.called("account.apply") != 1 {
+		t.Fatalf("shop not tried again: %v", sc.calls)
+	}
+	_ = e.st.GetSetting(ctx, settingConfGen, &gen)
+	pending = confPending{}
+	_ = e.st.GetSetting(ctx, settingConfGenPending, &pending)
+	if gen != confGen || len(pending.Customers) != 0 {
+		t.Fatalf("generation %d, pending %+v", gen, pending)
+	}
+}
+
+func (s *scripted) has(prefix, sub string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.calls {
+		if strings.HasPrefix(c, prefix) && strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
 }
