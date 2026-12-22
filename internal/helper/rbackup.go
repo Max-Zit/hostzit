@@ -585,33 +585,63 @@ func (h *Helper) rbackupRestoreDB(ctx context.Context, a rbDBArgs) (any, error) 
 	if err != nil {
 		return nil, err
 	}
+	// read the dump once before anything changes: the owners (DEFINER) of
+	// its views, triggers and routines decide how it is loaded (dumpscan.go)
+	scan, err := h.scanDump(ctx, append([]string{"env"}, dumpArgv...))
+	if err != nil {
+		return nil, userErr("the database dump of the restore point could not be read, nothing was restored: " + tail(err.Error(), 300))
+	}
+	if scan.Refused != "" {
+		return nil, userErr("this database dump is not restored, nothing was changed: " + scan.Refused)
+	}
+	if why := ownDefiners(a.Account, scan.Definers); why != "" {
+		return nil, userErr("this database dump is not restored, nothing was changed: " + why)
+	}
 	// the database as it is now goes to ~/backups first: the way back when
 	// the restore point was the wrong one or the restore stops half-way
 	saved, err := h.dumpToHome(ctx, a.Account, uid, a.DB, a.DB+"-before-restore-"+time.Now().UTC().Format("20060102-150405")+".sql.gz")
 	if err != nil {
 		return nil, userErr("the database as it is now could not be saved first, so nothing was restored: " + tail(err.Error(), 300))
 	}
-	// like db.import and the database manager: a user for this one database
-	// only, the client as the account in its cage, in sandbox mode (the dump
-	// is the customer's data: \! or source in it are refused)
-	user, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, uid, []string{a.DB})
+	failed := func(msg string) error {
+		return userErr("the database could not be restored (its content before the restore is in ~/" + saved + "): " + msg)
+	}
+	var user, cnf string
+	var cleanup func()
+	var client []string
+	if len(scan.Definers) == 0 {
+		// like db.import and the database manager: a user for this one
+		// database only, the client as the account in its cage, in sandbox
+		// mode (the dump is the customer's data: \! or source in it are
+		// refused)
+		user, cnf, cleanup, err = h.tempDBUser(ctx, a.Account, uid, []string{a.DB})
+		if err == nil {
+			client = append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), dbRestoreArgv("/tmp/"+cnf, a.DB)...)
+		}
+	} else {
+		// owners that are all users of this account: the same one-database
+		// user, which may also name them as owners; its option file and
+		// client stay root's (definerDBUser), still in sandbox mode
+		user, cnf, cleanup, err = h.definerDBUser(ctx, a.Account, []string{a.DB})
+		if err == nil {
+			client = dbRestoreArgv(cnf, a.DB)
+		}
+	}
 	if err != nil {
-		return nil, err
+		return nil, failed("no database user for the restore: " + tail(err.Error(), 200))
 	}
 	defer cleanup()
-	client := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), dbRestoreArgv(cnf, a.DB)...)
 	if out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), client); err != nil {
-		msg := strings.ReplaceAll(tail(out+" "+err.Error(), 400), user, "restore")
-		return nil, userErr("the database could not be restored (its content before the restore is in ~/" + saved + "): " + msg)
+		return nil, failed(strings.ReplaceAll(tail(out+" "+err.Error(), 400), user, "restore"))
 	}
 	return map[string]string{"saved": saved}, nil
 }
 
 // dbRestoreArgv is the client command in the cage that reads a dump from
-// stdin; cnf is the option file's name in the account's /tmp (see
+// stdin; cnf is the option file's path as the client sees it (see
 // dbQueryArgv for --defaults-file and --sandbox).
 func dbRestoreArgv(cnf, db string) []string {
-	return []string{"/usr/bin/mariadb", "--defaults-file=/tmp/" + cnf, "--sandbox", "--batch", "--max-allowed-packet=1G", "--database=" + db}
+	return []string{"/usr/bin/mariadb", "--defaults-file=" + cnf, "--sandbox", "--batch", "--max-allowed-packet=1G", "--database=" + db}
 }
 
 // rbackupDBs lists the database dumps of a restore point.
