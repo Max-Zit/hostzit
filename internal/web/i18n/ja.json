@@ -1126,6 +1126,7 @@
   "The restore points are encrypted with this key. Keep a copy outside the server: without it the backups cannot be read on another server when this one is lost.": "復元ポイントはこのキーで暗号化されています。サーバーの外にコピーを保管してください。キーがないと、このサーバーを失ったときに別のサーバーでバックアップを読めません。",
   "The restore runs in the background; the files appear in a folder restored-DATE in your home.": "復元はバックグラウンドで実行中です。ファイルはホームの restored-日付 フォルダーに表示されます。",
   "The restore runs in the background; the files are back in their place in a minute.": "復元はバックグラウンドで実行中です。1 分ほどでファイルが元の場所に戻ります。",
+  "The return address of this connection request is an IPv6 address, which this page cannot answer. Open FullZit by a host name and start the connection again.": "この接続リクエストの戻り先アドレスは IPv6 アドレスのため、このページからは応答できません。ホスト名で FullZit を開き、接続をもう一度開始してください。",
   "The return address of this connection request is not valid: it must be an https address ending in /connect/callback, without a user name, query or fragment.": "この接続要求の戻り先アドレスが無効です。ユーザー名・クエリ・フラグメントのない、/connect/callback で終わる https アドレスである必要があります。",
   "The reverse DNS name of a server address is not the server name, so large mail providers may refuse website mail. Ask the provider of the server to set it (Settings → Notifications shows the names).": "サーバーアドレスの逆引き DNS 名がサーバー名と一致しないため、大手メールプロバイダーがサイトのメールを拒否する場合があります。サーバーのプロバイダーに設定を依頼してください（名前は設定 → 通知に表示されます）。",
   "The rule is off for this website.": "このサイトではルールはオフです。",

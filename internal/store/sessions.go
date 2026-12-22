@@ -30,6 +30,9 @@ type Session struct {
 	ActingAdmin string
 	// SSO: opened with a one-time sign-in link (no password, no code given).
 	SSO bool
+	// Company: made by the company sign-in (OIDC), directly or through the
+	// second factor that followed it.
+	Company bool
 }
 
 // CreateSession starts a session and returns the cookie value.
@@ -76,8 +79,8 @@ func (s *Store) SessionByToken(ctx context.Context, tok string, idle time.Durati
 		return nil, ErrNotFound
 	}
 	x := &Session{Hash: auth.HashToken("session", tok)}
-	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, sso FROM sessions WHERE token_hash=$1`, x.Hash).
-		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.SSO)
+	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, sso, company FROM sessions WHERE token_hash=$1`, x.Hash).
+		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.SSO, &x.Company)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -102,12 +105,25 @@ func (s *Store) TouchSession(ctx context.Context, x *Session) error {
 
 // PromoteSession turns a second-factor-pending sign-in into a full session
 // under a NEW token (the pre-auth token must not become a session token).
+// The company sign-in mark (x.Company) goes with it.
 func (s *Store) PromoteSession(ctx context.Context, x *Session, life time.Duration) (string, error) {
 	if err := s.DeleteSession(ctx, x.Hash); err != nil {
 		return "", err
 	}
-	tok, _, err := s.CreateSession(ctx, x.UserID, StageFull, life, x.IP, x.UserAgent)
+	tok, n, err := s.CreateSession(ctx, x.UserID, StageFull, life, x.IP, x.UserAgent)
+	if err == nil && x.Company {
+		err = s.MarkSessionCompany(ctx, n)
+	}
 	return tok, err
+}
+
+// MarkSessionCompany notes that x was made by the company sign-in.
+func (s *Store) MarkSessionCompany(ctx context.Context, x *Session) error {
+	_, err := s.db.Exec(ctx, `UPDATE sessions SET company=true WHERE token_hash=$1`, x.Hash)
+	if err == nil {
+		x.Company = true
+	}
+	return err
 }
 
 // DeleteSession signs a session out.

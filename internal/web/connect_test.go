@@ -339,6 +339,12 @@ func TestConnectBadRequests(t *testing.T) {
 		"version":       func(v url.Values) { v.Set("v", "2") },
 		"short state":   func(v url.Values) { v.Set("state", strings.Repeat("s", 31)) },
 		"long state":    func(v url.Values) { v.Set("state", strings.Repeat("s", 201)) },
+		"state symbol":  func(v url.Values) { v.Set("state", strings.Repeat("s", 40)+"!") },
+		"state space":   func(v url.Values) { v.Set("state", strings.Repeat("s", 40)+" x") },
+		"state slash":   func(v url.Values) { v.Set("state", strings.Repeat("s", 40)+"/") },
+		"state unicode": func(v url.Values) { v.Set("state", strings.Repeat("s", 40)+"é") },
+		"ipv6":          func(v url.Values) { v.Set("redirect_uri", "https://[2001:db8::1]:8443/connect/callback") },
+		"ipv6 default":  func(v url.Values) { v.Set("redirect_uri", "https://[2001:db8::1]/connect/callback") },
 		"access":        func(v url.Values) { v.Set("access", "admin") },
 		"no challenge":  func(v url.Values) { v.Del("code_challenge") },
 		"method plain":  func(v url.Values) { v.Set("code_challenge_method", "plain") },
@@ -364,8 +370,18 @@ func TestConnectBadRequests(t *testing.T) {
 			t.Errorf("%s: anonymous GET %d %q", name, st, loc)
 		}
 	}
-	// a 300-character redirect_uri is still fine
+	// an IPv6 FullZit address gets a message of its own; a state of all
+	// unreserved characters passes
 	c := newConnectTry("read")
+	c.query.Set("redirect_uri", "https://[2001:db8::1]:8443/connect/callback")
+	if st, body, _ := a.get(c.path()); st != http.StatusBadRequest || !strings.Contains(body, "IPv6 address") {
+		t.Fatalf("IPv6 redirect: %d", st)
+	}
+	c = newConnectTry("read")
+	c.query.Set("state", "Az09._~-"+strings.Repeat("x", 30))
+	a.page(c.path())
+	// a 300-character redirect_uri is still fine
+	c = newConnectTry("read")
 	c.query.Set("redirect_uri", "https://"+strings.Repeat("a", 63)+"."+strings.Repeat("b", 63)+"."+strings.Repeat("c", 63)+"."+strings.Repeat("d", 40)+".example/connect/callback")
 	if n := len(c.query.Get("redirect_uri")); n < 250 || n > 300 {
 		t.Fatalf("length %d", n)
@@ -409,7 +425,7 @@ func TestConnectExchangeFailures(t *testing.T) {
 		}
 		answers = append(answers, out["_body"].(string))
 	}
-	reset := func() { e.srv.connectLimit = apiClientLimiter{max: connectFailLimit} }
+	reset := func() { e.srv.connectGuard = connectGuard{} }
 	// wrong verifier (also: a foreign challenge), other redirect_uri,
 	// unknown code, missing fields, too big a body
 	c := newConnectTry("read")
@@ -705,5 +721,190 @@ func TestConnectHelpers(t *testing.T) {
 	b, _ := json.Marshal(store.Scopes)
 	if !strings.Contains(string(b), store.ScopeSuspend) {
 		t.Error("customers:suspend is not a scope")
+	}
+}
+
+// Two exchanges for one new FullZit at the same time: they run one after
+// the other, the second renews what the first made, and no token is left
+// behind outside the connection (End revokes everything).
+func TestConnectConcurrentExchanges(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.setupAdmin()
+	uid := e.userID("root1")
+	// 20 ordinary tokens: connection tokens do not count toward the limit
+	for i := range 20 {
+		if _, _, err := e.st.CreateAPIToken(ctx, uid, "own "+itoa(int64(i)), 30, []string{store.ScopeRead}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := e.st.CreateAPIToken(ctx, uid, "one too many", 30, []string{store.ScopeRead}, nil); err == nil {
+		t.Fatal("a 21st ordinary token was made")
+	}
+	const n = 4
+	tries := make([]*connectTry, n)
+	codes := make([]string, n)
+	for i := range n {
+		tries[i] = newConnectTry("read_act")
+		codes[i] = e.connectAllow(a, tries[i], url.Values{"actions": {"on"}, "fullzit": {testOrigin}})
+	}
+	var wg sync.WaitGroup
+	sts := make([]int, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, _, _ := e.apiCall("", http.MethodPost, "/api/v1/connect/token", map[string]string{"code": codes[i], "code_verifier": tries[i].verifier, "redirect_uri": testRedirect})
+			sts[i] = st
+		}()
+	}
+	wg.Wait()
+	for i, st := range sts {
+		if st != http.StatusOK {
+			t.Fatalf("exchange %d: %d", i, st)
+		}
+	}
+	links, err := e.st.ConnectLinks(ctx)
+	if err != nil || len(links) != 1 || links[0].ActionTokenID == nil {
+		t.Fatalf("connections: %v %v", links, err)
+	}
+	connectTokens := func() []store.APIToken {
+		toks, err := e.st.APITokens(ctx, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []store.APIToken
+		for _, tk := range toks {
+			if strings.HasPrefix(tk.Name, "FullZit ") {
+				out = append(out, tk)
+			}
+		}
+		return out
+	}
+	if got := connectTokens(); len(got) != 2 {
+		t.Fatalf("%d connection tokens, want 2 (orphans left behind)", len(got))
+	}
+	a.ok("/settings/connect/"+itoa(links[0].ID)+"/end", url.Values{})
+	if got := connectTokens(); len(got) != 0 {
+		t.Fatalf("%d connection tokens survived End", len(got))
+	}
+	e.srv.Wait()
+}
+
+// The lifetime follows the approver's current session: 90 days when the
+// company sign-in made it (also through the second factor), else 365.
+func TestConnectLifetime(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.setupAdmin()
+	uid := e.userID("root1")
+	if pg := a.page(newConnectTry("read").path()); !strings.Contains(pg, "365 days") {
+		t.Fatal("password session: not 365 days")
+	}
+	xs, err := e.st.UserSessions(ctx, uid)
+	if err != nil || len(xs) == 0 {
+		t.Fatal(xs, err)
+	}
+	for i := range xs {
+		if err := e.st.MarkSessionCompany(ctx, &xs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newConnectTry("read")
+	if pg := a.page(c.path()); !strings.Contains(pg, "90 days") {
+		t.Fatal("company sign-in session: not 90 days")
+	}
+	code := e.connectAllow(a, c, url.Values{"fullzit": {testOrigin}})
+	st, out := e.connectExchange(code, c.verifier, testRedirect)
+	if st != http.StatusOK {
+		t.Fatalf("exchange: %d %v", st, out)
+	}
+	exp, err := time.Parse(time.RFC3339, out["expires_at"].(string))
+	if err != nil || time.Until(exp) < 89*24*time.Hour || time.Until(exp) > 91*24*time.Hour {
+		t.Fatalf("expires_at %v %v", out["expires_at"], err)
+	}
+	// the mark survives the second factor (a new session token)
+	tok, x, err := e.st.CreateSession(ctx, uid, store.StageMFA, store.MFATimeout, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.MarkSessionCompany(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if y, err := e.st.SessionByToken(ctx, tok, 0); err != nil || !y.Company {
+		t.Fatalf("mark not stored: %v %v", y, err)
+	} else {
+		full, err := e.st.PromoteSession(ctx, y, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if z, err := e.st.SessionByToken(ctx, full, 0); err != nil || !z.Company || z.Stage != store.StageFull {
+			t.Fatalf("promoted session lost the mark: %v %v", z, err)
+		}
+	}
+	e.srv.Wait()
+}
+
+func TestConnectGuard(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.0.2.7":                "192.0.2.7",
+		"::ffff:192.0.2.7":         "192.0.2.7",
+		"2001:db8:1:2:3:4:5:6":     "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::1":     "2001:db8:1:2::/64",
+		"2001:db8:1:3::1":          "2001:db8:1:3::/64",
+		"fe80::1%eth0":             "fe80::/64",
+		"not an address":           "not an address",
+		"2001:0db8:0001:0002::abc": "2001:db8:1:2::/64",
+	} {
+		if got := connectSource(in); got != want {
+			t.Errorf("connectSource(%q) = %q, want %q", in, got, want)
+		}
+	}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	g := &connectGuard{now: func() time.Time { return now }}
+	src := connectSource("2001:db8:1:2::1")
+	// the first refusal is written, the next ones of that minute are
+	// counted; the limit holds for the whole /64
+	if hidden, write, _ := g.fail(src, "x"); !write || hidden != 0 {
+		t.Fatal("first refusal not written")
+	}
+	for i := 1; i < connectFailLimit; i++ {
+		now = now.Add(time.Second)
+		if _, write, _ := g.fail(connectSource("2001:db8:1:2::"+itoa(int64(i+1))), "y"); write {
+			t.Fatalf("refusal %d written within the minute", i)
+		}
+	}
+	if wait, _ := g.wait(connectSource("2001:db8:1:2::99")); wait <= 0 {
+		t.Fatal("the /64 is not limited")
+	}
+	if wait, _ := g.wait(connectSource("2001:db8:1:3::1")); wait != 0 {
+		t.Fatal("another /64 is limited")
+	}
+	// a minute after the entry the next refusal is written with the count
+	now = now.Add(time.Minute - time.Duration(connectFailLimit-1)*time.Second)
+	if hidden, write, _ := g.fail(src, "z"); !write || hidden != connectFailLimit-1 {
+		t.Fatalf("second entry: write %v, hidden %d", write, hidden)
+	}
+	// a quiet source with refusals not written gets one summary at the
+	// sweep, then is forgotten
+	now = now.Add(5 * time.Second)
+	g.fail(src, "late")
+	now = now.Add(2 * time.Minute)
+	_, due := g.wait("192.0.2.1")
+	if len(due) != 1 || due[0].src != src || due[0].n != 1 || due[0].why != "late" {
+		t.Fatalf("summaries: %+v", due)
+	}
+	if len(g.m) != 0 {
+		t.Fatalf("swept map still holds %d sources", len(g.m))
+	}
+	// the map is bounded: beyond connectSources, new sources share one entry
+	for i := range connectSources + 50 {
+		g.fail("10."+itoa(int64(i/65536))+"."+itoa(int64(i/256%256))+"."+itoa(int64(i%256)), "flood")
+	}
+	if len(g.m) > connectSources+1 {
+		t.Fatalf("map grew to %d", len(g.m))
+	}
+	if wait, _ := g.wait("172.16.0.1"); wait <= 0 {
+		t.Fatal("the shared entry of new sources is not limited")
 	}
 }

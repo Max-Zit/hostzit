@@ -1126,6 +1126,7 @@
   "The restore points are encrypted with this key. Keep a copy outside the server: without it the backups cannot be read on another server when this one is lost.": "还原点使用此密钥加密。请在服务器之外保存一份副本：如果此服务器丢失，没有它就无法在另一台服务器上读取备份。",
   "The restore runs in the background; the files appear in a folder restored-DATE in your home.": "恢复正在后台进行；文件会出现在您主目录中的 restored-日期 文件夹里。",
   "The restore runs in the background; the files are back in their place in a minute.": "恢复正在后台进行；文件将在一分钟内回到原位置。",
+  "The return address of this connection request is an IPv6 address, which this page cannot answer. Open FullZit by a host name and start the connection again.": "此连接请求的返回地址是 IPv6 地址，此页面无法应答。请通过主机名打开 FullZit，然后重新开始连接。",
   "The return address of this connection request is not valid: it must be an https address ending in /connect/callback, without a user name, query or fragment.": "此连接请求的返回地址无效:必须是以 /connect/callback 结尾的 https 地址,不含用户名、查询或片段。",
   "The reverse DNS name of a server address is not the server name, so large mail providers may refuse website mail. Ask the provider of the server to set it (Settings → Notifications shows the names).": "服务器地址的反向 DNS 名称不是服务器名称，因此大型邮件服务商可能会拒收网站邮件。请联系服务器的服务商进行设置（设置 → 通知中会显示这些名称）。",
   "The rule is off for this website.": "此网站的该规则已关闭。",

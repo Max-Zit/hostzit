@@ -97,9 +97,9 @@ type Server struct {
 	checkingRelease atomic.Bool
 	// apiClientLimit counts the wrong API tokens of trusted API clients
 	apiClientLimit apiClientLimiter
-	// connectLimit counts the wrong codes sent to the CONNECT exchange per
-	// address (never the sign-in block)
-	connectLimit apiClientLimiter
+	// connectGuard counts the wrong codes sent to the CONNECT exchange per
+	// source (never the sign-in block) and throttles their audit entries
+	connectGuard connectGuard
 	// connectPending keeps the checked CONNECT requests of open pages
 	connectPending connectPending
 }
@@ -111,7 +111,7 @@ func New(ctx context.Context, st *store.Store, h Helper, log *slog.Logger) (*Ser
 		return nil, err
 	}
 	s := &Server{store: st, help: h, log: log, tmpl: t, now: time.Now, Version: "dev", ACMEChallengeDir: hosting.ACMEChallengeDir}
-	s.connectLimit.max = connectFailLimit
+	s.connectGuard.now = func() time.Time { return s.now() }
 	s.guard = newLoginGuard(st, func() time.Time { return s.now() })
 	n, err := s.Network(ctx)
 	if err != nil {

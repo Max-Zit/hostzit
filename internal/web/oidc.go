@@ -202,14 +202,19 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(parts[3])
-	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent()}
+	// the session is marked as made by the company sign-in, also through
+	// the second factor that follows (CONNECT gives its tokens 90 days)
+	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Company: true}
 	if s.oidcSettings(r.Context()).TrustMFA || s.DevNo2FA {
 		if s.finishLogin(w, r, x, u, "company sign-in") {
 			http.Redirect(w, r, next, http.StatusSeeOther)
 		}
 		return
 	}
-	t, _, err := s.store.CreateSession(r.Context(), u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
+	t, mx, err := s.store.CreateSession(r.Context(), u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
+	if err == nil {
+		err = s.store.MarkSessionCompany(r.Context(), mx)
+	}
 	if err != nil {
 		s.serverError(w, r, err)
 		return
