@@ -119,7 +119,7 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	}
 	pw := auth.RandomToken(16) + "-Hz"
 	c, err := s.createAccount(ctx, by, NewAccount{NewCustomer: store.NewCustomer{Username: username, PackageID: packageID, Password: pw,
-		DisplayName: m.Customer["name"], Email: m.Customer["email"], PHPVersion: php}})
+		DisplayName: m.Customer["name"], Email: m.Customer["email"], PHPVersion: php, Existing: true}})
 	if err != nil {
 		return nil, nil, err
 	}

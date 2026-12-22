@@ -356,7 +356,7 @@ func (s *Server) importZone(ctx context.Context, by string, c *store.Customer, r
 func (s *Server) importCPanel(ctx context.Context, by, file, username string, packageID int64) (_ *ImportReport, err error) {
 	rep := &ImportReport{}
 	pw := auth.RandomToken(16) + "-Hz"
-	c, err := s.createAccount(ctx, by, NewAccount{NewCustomer: store.NewCustomer{Username: username, PackageID: packageID, Password: pw, DisplayName: "cPanel import " + username}})
+	c, err := s.createAccount(ctx, by, NewAccount{NewCustomer: store.NewCustomer{Username: username, PackageID: packageID, Password: pw, DisplayName: "cPanel import " + username, Existing: true}})
 	if err != nil {
 		return nil, err
 	}

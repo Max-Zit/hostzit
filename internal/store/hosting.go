@@ -260,6 +260,13 @@ type NewCustomer struct {
 	Email       string
 	Password    string
 	PHPVersion  string
+	// Existing: the name is that of an account that already exists
+	// elsewhere (a move from another HostZit server, a cPanel import). It is
+	// checked with the rules of existing accounts (hosting.ValidAccount),
+	// not those of a new name: an account named like a system package
+	// (git, redis) may still be moved. A user or group of that name that
+	// exists on this server is refused by the helper (account.apply).
+	Existing bool
 }
 
 var emailRE = regexp.MustCompile(`^[^\s@<>"']{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$`)
@@ -276,7 +283,11 @@ func CleanEmail(e string) (string, error) {
 // CreateCustomer adds a customer and its sign-in. The account number (uid)
 // is the lowest free one.
 func (s *Store) CreateCustomer(ctx context.Context, n NewCustomer) (*Customer, error) {
-	if err := hosting.ValidNewAccount(n.Username); err != nil {
+	check := hosting.ValidNewAccount
+	if n.Existing {
+		check = hosting.ValidAccount
+	}
+	if err := check(n.Username); err != nil {
 		return nil, err
 	}
 	if n.UUID == "" {

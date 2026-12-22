@@ -25,7 +25,7 @@ import (
 
 // WorkerReq is one file operation (paths relative to the home).
 type WorkerReq struct {
-	Op    string `json:"op"` // list, stat, read, write, mkdir, delete, rename, chmod, du, ensure-site
+	Op    string `json:"op"` // list, stat, read, write, mkdir, mkdir-new, delete, rename, chmod, du, ensure-site
 	Path  string `json:"path"`
 	To    string `json:"to,omitempty"`
 	Data  []byte `json:"data,omitempty"`
@@ -201,6 +201,13 @@ func workerDo(home string, r WorkerReq) (WorkerResp, error) {
 		return WorkerResp{Count: int64(len(scripts))}, nil
 	case "mkdir":
 		return WorkerResp{}, cleanErr(os.MkdirAll(p, 0o755), home) // #nosec G301 -- website folders must be readable by the web server group
+	case "mkdir-new":
+		// one new folder, never one that is there already (Count 1 = made
+		// now): what a caller made itself it may remove again
+		if err := os.Mkdir(p, 0o755); err != nil { // #nosec G301 -- website folders must be readable by the web server group
+			return WorkerResp{}, cleanErr(err, home)
+		}
+		return WorkerResp{Count: 1}, nil
 	case "delete":
 		if p == home {
 			return WorkerResp{}, errors.New("the home folder cannot be deleted")
