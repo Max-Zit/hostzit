@@ -36,11 +36,24 @@ type Inbound struct {
 	UDP []int
 }
 
+// defaultPanelPorts are the panel ports when the panel did not send its own
+// (the first firewall written by system.setup, before the panel runs).
+var defaultPanelPorts = []int{8442, 8443}
+
 // FirewallConf is the nftables table of HostZit: hosting accounts cannot
-// send mail directly (spam from hacked websites), blocked addresses cannot
-// reach the server and, with in set, everything else than the open ports
-// is dropped.
-func FirewallConf(blocked []string, in *Inbound) string {
+// send mail directly (spam from hacked websites) nor reach the panels on
+// this server (panel = the ports of the admin and the customer panel),
+// blocked addresses cannot reach the server and, with in set, everything
+// else than the open ports is dropped.
+//
+// The output rules hold whether the inbound firewall is on or off: they
+// only match processes of hosting accounts (uids UIDBase+1 …), never the
+// panel, the helper, nginx, EmailZit or the administrator's SSH sessions,
+// and new accounts are covered without rewriting the table. The panel rule
+// matches connections to an address of this server (they leave through
+// lo, also when the server's public address is used), so a website can
+// still talk to a HostZit panel on another server.
+func FirewallConf(blocked []string, in *Inbound, panel []int) string {
 	var v4, v6 []string
 	for _, b := range blocked {
 		if strings.Contains(b, ":") {
@@ -71,6 +84,10 @@ func FirewallConf(blocked []string, in *Inbound) string {
 			rules += "\n        udp dport { " + joinPorts(in.UDP) + " } accept"
 		}
 	}
+	if len(panel) == 0 {
+		panel = defaultPanelPorts
+	}
+	accounts := fmt.Sprintf("meta skuid %d-%d", hosting.UIDBase+1, hosting.UIDBase+hosting.MaxAccounts)
 	return fmt.Sprintf(`# HostZit (generated, do not edit)
 table inet hostzit {}
 delete table inet hostzit
@@ -90,10 +107,11 @@ table inet hostzit {
     }
     chain output {
         type filter hook output priority 0; policy accept;
-        meta skuid %d-%d tcp dport { 25, 465, 587 } counter reject with tcp reset
+        %[5]s tcp dport { 25, 465, 587 } counter reject with tcp reset
+        %[5]s oif lo tcp dport { %[6]s } counter reject with tcp reset
     }
 }
-`, elems(v4), elems(v6), policy, rules, hosting.UIDBase+1, hosting.UIDBase+hosting.MaxAccounts)
+`, elems(v4), elems(v6), policy, rules, accounts, joinPorts(panel))
 }
 
 func joinPorts(l []int) string {
@@ -129,6 +147,10 @@ type firewallArgs struct {
 	Inbound bool  `json:"inbound"`
 	TCP     []int `json:"tcp"`
 	UDP     []int `json:"udp"`
+	// Panel are the ports of the admin and the customer panel (saved and
+	// running): hosting accounts may not connect to them on this server.
+	// Empty = 8442 and 8443.
+	Panel []int `json:"panel"`
 }
 
 type firewallResult struct {
@@ -161,7 +183,11 @@ func (h *Helper) firewall(ctx context.Context, a firewallArgs) (any, error) {
 		in = &Inbound{TCP: tcp, UDP: udp}
 		res.TCP, res.UDP = tcp, udp
 	}
-	if err := h.Sys.WriteFile("/etc/hostzit/firewall.nft", []byte(FirewallConf(list, in)), 0o600, 0, 0); err != nil {
+	panel, err := portSet(a.Panel)
+	if err != nil {
+		return nil, userErr(err.Error())
+	}
+	if err := h.Sys.WriteFile("/etc/hostzit/firewall.nft", []byte(FirewallConf(list, in, panel)), 0o600, 0, 0); err != nil {
 		return nil, err
 	}
 	if _, err := h.Sys.Run(ctx, nil, "nft", "-f", "/etc/hostzit/firewall.nft"); err != nil {
