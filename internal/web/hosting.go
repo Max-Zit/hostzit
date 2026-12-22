@@ -564,6 +564,7 @@ func (s *Server) Run(ctx context.Context) {
 			go s.checkServer(ctx)
 			_ = s.store.PurgeSessions(ctx)
 			_ = s.store.PruneUsage(ctx)
+			_ = s.store.PruneEvents(ctx)
 			s.purgeTerminated(ctx)
 			if s.now().Hour() == 4 {
 				go s.geoMonthly(ctx)

@@ -289,11 +289,11 @@ func readJSON(r *http.Request, v any) error {
 
 // apiVersion is the version of the API under /api/v1: it grows by
 // additions only (new calls, fields and scopes), listed in apiFeatures.
-const apiVersion = "1.1"
+const apiVersion = "1.2"
 
 // apiFeatures are the optional parts of the API this version has; other
 // products use only what is listed here.
-var apiFeatures = []string{"read_scope", "instance_id", "status_summary", "sites", "certificates", "trusted_api_clients", "token_step_up"}
+var apiFeatures = []string{"read_scope", "instance_id", "status_summary", "sites", "certificates", "trusted_api_clients", "token_step_up", "server", "events"}
 
 func (s *Server) apiInfoFields(r *http.Request) map[string]any {
 	return map[string]any{"product": "hostzit", "version": s.Version, "panel_url": s.hostingSettings(r.Context()).PanelURL,
@@ -310,7 +310,8 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
 		apiFail(w, err)
 		return
 	}
-	out := map[string]any{"version": s.Version, "customers": counts, "mode": s.hostingSettings(r.Context()).Mode}
+	hs := s.hostingSettings(r.Context())
+	out := map[string]any{"version": s.Version, "customers": counts, "mode": hs.Mode, "server": toAPIServer(hs)}
 	if in, err := s.serverInfo(r.Context()); err == nil {
 		out["services"], out["php_versions"], out["quota"], out["disks"], out["load"] = in.Services, in.PHPVersions, in.Quota, in.Disks, in.Load
 		out["memory"] = map[string]int64{"total_mb": in.MemTotalMB, "available_mb": in.MemAvailMB}
@@ -1035,6 +1036,7 @@ func (s *Server) apiInfoChecked(w http.ResponseWriter, r *http.Request) {
 		exp = &e
 	}
 	out["instance_id"] = id
+	out["server"] = toAPIServer(s.hostingSettings(r.Context()))
 	out["token"] = map[string]any{"name": t.Name, "scopes": scopes, "expires_at": exp}
 	writeJSON(w, http.StatusOK, out)
 }
