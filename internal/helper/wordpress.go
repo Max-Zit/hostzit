@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/max-zit/hostzit/internal/hosting"
 )
@@ -176,6 +177,10 @@ type copyArgs struct {
 
 var keepRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
+// copyCleanupTimeout: how long the clean-up of a failed site.copy may take
+// after the op's own time is up.
+const copyCleanupTimeout = 10 * time.Minute
+
 // copyLocks serialises site.copy per account: two copies into the same
 // account at once would swap each other's folders.
 var copyLocks sync.Map // account -> *sync.Mutex
@@ -264,7 +269,15 @@ func (h *Helper) siteCopy(ctx context.Context, a copyArgs) (any, error) {
 		}
 		return nil
 	}
-	drop := func(p string) { _, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-rf", "--", p) }
+	// clean-up and the way back run even when the op's time is up (a big
+	// copy that hit OpTimeout): with the op's context they would not start
+	// and leave a half-made copy or no live folder at all
+	cleanup := func(argv ...string) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyCleanupTimeout)
+		defer cancel()
+		_, _ = h.inCage(cctx, a.Account, nil, argv...)
+	}
+	drop := func(p string) { cleanup("/usr/bin/rm", "-rf", "--", p) }
 	if err := run("/usr/bin/mkdir", "-p", "--", path.Dir(dst)); err != nil {
 		return nil, err
 	}
@@ -294,7 +307,7 @@ func (h *Helper) siteCopy(ctx context.Context, a copyArgs) (any, error) {
 	}
 	if err := run("/usr/bin/mv", "-T", "--", fresh, dst); err != nil {
 		if hadOld {
-			_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "-T", "--", old, dst)
+			cleanup("/usr/bin/mv", "-T", "--", old, dst)
 		}
 		drop(fresh)
 		return nil, err
