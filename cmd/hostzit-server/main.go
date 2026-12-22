@@ -428,7 +428,7 @@ func readSetupToken(p string) string {
 	if err != nil || !st.Mode().IsRegular() || st.Size() > 64 {
 		return ""
 	}
-	b, err := os.ReadFile(p)
+	b, err := os.ReadFile(p) // #nosec G304 -- p is setup-token.txt in the panel data folder, checked to be a small regular file
 	if err != nil {
 		return ""
 	}
