@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -76,8 +75,12 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 	sub := strings.Trim(path.Join(strings.Trim(d.Path, "/"), resticSubdir), "/")
 	switch d.Type {
 	case "local":
-		p := "/" + strings.Trim(d.Path, "/")
-		if p == "/" || strings.Contains(p, "..") || strings.HasPrefix(p, "/home") || strings.HasPrefix(p, "/var/lib/hostzit/cages") || strings.HasPrefix(p, "/proc") || strings.HasPrefix(p, "/sys") {
+		if strings.Contains(d.Path, "..") {
+			return nil, userErr("choose another folder for the backups (not / or /home)")
+		}
+		// cleaned first: "/./home" or "//home" must not pass as another folder
+		p := path.Clean("/" + d.Path)
+		if p == "/" || strings.HasPrefix(p, "/home") || p == "/var/lib/hostzit" || strings.HasPrefix(p, "/var/lib/hostzit/") || strings.HasPrefix(p, "/proc") || strings.HasPrefix(p, "/sys") {
 			return nil, userErr("choose another folder for the backups (not / or /home)")
 		}
 		repo = path.Join(p, resticSubdir)
@@ -526,20 +529,37 @@ func (h *Helper) rbackupRestoreFiles(ctx context.Context, a rbRestoreArgs) (any,
 		return nil, userErr("restore failed: " + tail(string(out)+" "+err.Error(), 300))
 	}
 	var dumpArgv, writer []string
+	// a single file is written next to its place and renamed over it only
+	// when complete: a broken stream must not leave a cut file behind
+	part := dst + ".hz-restore"
 	if isDir {
 		// the tar holds home/<account>/… : strip those two parts
 		dumpArgv, err = h.resticCmd(a.Dest, "dump", "--archive", "tar", a.Snapshot, src)
 		writer = []string{"/usr/bin/tar", "-x", "--no-same-owner", "--strip-components=2", "-C", base}
 	} else {
 		dumpArgv, err = h.resticCmd(a.Dest, "dump", a.Snapshot, src)
-		writer = []string{"/usr/bin/dd", "of=" + dst, "status=none"}
+		writer = []string{"/usr/bin/dd", "of=" + part, "conv=excl", "status=none"}
+		if err == nil {
+			_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-f", "--", part) // left over from a broken restore
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
 	cage := append(append([]string{}, h.cageArgs(a.Account)...), "--")
 	if out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), append(append([]string{"systemd-run"}, cage...), writer...)); err != nil {
+		if !isDir {
+			_, _ = h.inCage(context.Background(), a.Account, nil, "/usr/bin/rm", "-f", "--", part)
+		}
 		return nil, userErr("restore failed: " + tail(out+" "+err.Error(), 400))
+	}
+	if !isDir {
+		// the file keeps the mode of the one it replaces (dd made it 0644)
+		_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/chmod", "--reference="+dst, "--", part)
+		if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "-f", "-T", "--", part, dst); err != nil {
+			_, _ = h.inCage(context.Background(), a.Account, nil, "/usr/bin/rm", "-f", "--", part)
+			return nil, userErr("restore failed: " + tail(string(out)+" "+err.Error(), 400))
+		}
 	}
 	return map[string]string{"to": strings.TrimPrefix(strings.TrimPrefix(dst, home), "/")}, nil
 }
@@ -557,14 +577,41 @@ func (h *Helper) rbackupRestoreDB(ctx context.Context, a rbDBArgs) (any, error) 
 	if err := h.rbCheck(ctx, a.rbPointArgs); err != nil {
 		return nil, err
 	}
+	uid, ok := h.lookupID(ctx, "passwd", a.Account)
+	if !ok {
+		return nil, userErr("no such account")
+	}
 	dumpArgv, err := h.resticCmd(a.Dest, "dump", a.Snapshot, stageDir(a.Account)+"/db/"+a.DB+".sql")
 	if err != nil {
 		return nil, err
 	}
-	if out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), []string{"mariadb", a.DB}); err != nil {
-		return nil, userErr("the database could not be restored: " + tail(out+" "+err.Error(), 400))
+	// the database as it is now goes to ~/backups first: the way back when
+	// the restore point was the wrong one or the restore stops half-way
+	saved, err := h.dumpToHome(ctx, a.Account, uid, a.DB, a.DB+"-before-restore-"+time.Now().UTC().Format("20060102-150405")+".sql.gz")
+	if err != nil {
+		return nil, userErr("the database as it is now could not be saved first, so nothing was restored: " + tail(err.Error(), 300))
 	}
-	return nil, nil
+	// like db.import and the database manager: a user for this one database
+	// only, the client as the account in its cage, in sandbox mode (the dump
+	// is the customer's data: \! or source in it are refused)
+	user, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, uid, []string{a.DB})
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	client := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), dbRestoreArgv(cnf, a.DB)...)
+	if out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), client); err != nil {
+		msg := strings.ReplaceAll(tail(out+" "+err.Error(), 400), user, "restore")
+		return nil, userErr("the database could not be restored (its content before the restore is in ~/" + saved + "): " + msg)
+	}
+	return map[string]string{"saved": saved}, nil
+}
+
+// dbRestoreArgv is the client command in the cage that reads a dump from
+// stdin; cnf is the option file's name in the account's /tmp (see
+// dbQueryArgv for --defaults-file and --sandbox).
+func dbRestoreArgv(cnf, db string) []string {
+	return []string{"/usr/bin/mariadb", "--defaults-file=/tmp/" + cnf, "--sandbox", "--batch", "--max-allowed-packet=1G", "--database=" + db}
 }
 
 // rbackupDBs lists the database dumps of a restore point.
@@ -604,24 +651,49 @@ func (h *Helper) pipe(ctx context.Context, src, dst []string) (string, error) {
 	c2 := exec.CommandContext(ctx, dst[0], dst[1:]...) // #nosec G204 -- fixed programs, validated arguments
 	env := []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
 	c1.Env, c2.Env = env, env
-	r, w := io.Pipe()
+	// an OS pipe, both ends handed to the programs and closed here: when
+	// the receiver ends first, the sender gets EPIPE instead of blocking
+	// forever on an io.Pipe nobody reads (and the receiver gets EOF when
+	// the sender ends); WaitDelay ends the wait for output a left-over
+	// child process still holds
+	r, w, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
 	var e1, e2 bytes.Buffer
 	c1.Stdout, c1.Stderr = w, &e1
 	c2.Stdin, c2.Stdout, c2.Stderr = r, &e2, &e2
+	c1.WaitDelay, c2.WaitDelay = pipeWaitDelay, pipeWaitDelay
 	if err := c2.Start(); err != nil {
+		_ = r.Close()
+		_ = w.Close()
 		return "", err
 	}
-	err1 := c1.Run()
-	_ = w.CloseWithError(err1)
-	err2 := c2.Wait()
-	if err1 != nil {
-		return e1.String(), fmt.Errorf("%s: %w", filepath.Base(src[1]), err1)
+	err1 := c1.Start()
+	_ = r.Close()
+	_ = w.Close()
+	if err1 == nil {
+		err1 = c1.Wait()
 	}
-	if err2 != nil {
+	err2 := c2.Wait()
+	name := filepath.Base(src[0])
+	if len(src) > 1 {
+		name = filepath.Base(src[1])
+	}
+	switch {
+	case err1 != nil && err2 != nil:
+		return strings.TrimSpace(e2.String() + " " + e1.String()), fmt.Errorf("%w (%s: %v)", err2, name, err1)
+	case err1 != nil:
+		return e1.String(), fmt.Errorf("%s: %w", name, err1)
+	case err2 != nil:
 		return e2.String(), err2
 	}
 	return "", nil
 }
+
+// pipeWaitDelay: how long pipe waits for the output of a program that
+// ended (or was killed) but left a child process holding it.
+const pipeWaitDelay = 30 * time.Second
 
 func init() {
 	moreOps = append(moreOps, func(h *Helper) {
