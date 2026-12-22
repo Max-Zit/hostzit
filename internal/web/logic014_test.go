@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -447,4 +450,78 @@ func TestPackageLowerLimitsConfirm(t *testing.T) {
 	form.Set("disk_mb", "2000")
 	a.ok("/packages/1", form)
 	e.srv.Wait()
+}
+
+// A failed staging copy removes only what this call made: the folder only
+// when mkdir-new made it now, the database user only when it was not the
+// customer's already.
+func TestStagingFailureRemovesOnlyItsOwn(t *testing.T) {
+	e, _, c, sc := logicEnv(t)
+	ctx := context.Background()
+	sites, _ := e.st.Sites(ctx, c.ID)
+	live := wpOn(t, e, sites[0].ID, "sites/shop.example.com/public", nil)
+	failOn := func(op string) {
+		sc.fail = func(o, _ string) error {
+			if o == op {
+				return errors.New("failed: " + op)
+			}
+			return nil
+		}
+	}
+	lastDelete := func() string {
+		sc.mu.Lock()
+		defer sc.mu.Unlock()
+		for i := len(sc.calls) - 1; i >= 0; i-- {
+			if strings.HasPrefix(sc.calls[i], "site.delete ") {
+				return sc.calls[i]
+			}
+		}
+		return ""
+	}
+	// a folder that was there before stays
+	folder := filepath.Join(e.root, "home", "shop", "sites", "staging.shop.example.com")
+	_ = os.MkdirAll(folder, 0o755)
+	_ = os.WriteFile(filepath.Join(folder, "mine.txt"), []byte("x"), 0o644)
+	failOn("site.copy")
+	if _, err := e.srv.createStaging(ctx, "test", c, live); err == nil {
+		t.Fatal("no error")
+	}
+	if d := lastDelete(); d == "" || strings.Contains(d, "remove_files") {
+		t.Fatalf("older folder removed: %q", d)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "mine.txt")); err != nil {
+		t.Fatalf("the customer's file is gone: %v", err)
+	}
+	// a folder made by this call goes
+	_ = os.RemoveAll(folder)
+	if _, err := e.srv.createStaging(ctx, "test", c, live); err == nil {
+		t.Fatal("no error")
+	}
+	if d := lastDelete(); !strings.Contains(d, `"remove_files":"sites/staging.shop.example.com"`) {
+		t.Fatalf("new folder kept: %q", d)
+	}
+	// the customer's own database user of that name is not dropped
+	dbName := "shop_stg" + strconv.FormatInt(live.ID, 10)
+	if err := e.st.SaveDBUser(ctx, c.ID, dbName, nil); err != nil {
+		t.Fatal(err)
+	}
+	failOn("db.user")
+	if _, err := e.srv.createStaging(ctx, "test", c, live); err == nil {
+		t.Fatal("no error")
+	}
+	if sc.called(`db.drop {"account":"shop","name":"`+dbName+`"}`) == 0 || sc.called("db.user.drop") != 0 {
+		t.Fatalf("clean-up: %v", sc.calls)
+	}
+	users, _ := e.st.DBUsers(ctx, c.ID)
+	if len(users) != 1 || users[0].Name != dbName {
+		t.Fatalf("users %+v", users)
+	}
+	// a database user this call made is dropped
+	_ = e.st.DeleteDBUser(ctx, c.ID, dbName)
+	if _, err := e.srv.createStaging(ctx, "test", c, live); err == nil {
+		t.Fatal("no error")
+	}
+	if sc.called("db.user.drop") != 1 {
+		t.Fatalf("own user kept: %v", sc.calls)
+	}
 }

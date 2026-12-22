@@ -246,7 +246,14 @@ func (s *Server) handleOIDCAuthorize(w http.ResponseWriter, r *http.Request) {
 	if u.TOTPEnabled {
 		amr = append(amr, "otp")
 	}
-	if x := sessionFrom(r); x != nil && (x.ActingAdmin != "" || x.SSO) {
+	// auth_time: when this session was signed in (a session that needed
+	// the second factor is a new one from then on), not this request
+	authTime := time.Now()
+	x := sessionFrom(r)
+	if x != nil && !x.CreatedAt.IsZero() {
+		authTime = x.CreatedAt
+	}
+	if x != nil && (x.ActingAdmin != "" || x.SSO) {
 		// "log in as" or a one-time link of the billing system: the
 		// customer gave neither password nor code, so no method is claimed
 		// (a client must not skip its own second factor)
@@ -254,7 +261,7 @@ func (s *Server) handleOIDCAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := auth.RandomToken(32)
 	idp.put(idp.codes, code, &oidcGrant{client: cl.ID, redirect: cl.RedirectURI, challenge: q.Get("code_challenge"), nonce: q.Get("nonce"), userID: u.ID,
-		customer: c, amr: amr, lang: s.lang(r, u), authTime: time.Now(), expires: time.Now().Add(oidcCodeTTL)})
+		customer: c, amr: amr, lang: s.lang(r, u), authTime: authTime, expires: time.Now().Add(oidcCodeTTL)})
 	s.audit(r, "oidc.authorize", "customer:"+c.Username, "signed in to %s", cl.ID)
 	back(url.Values{"code": {code}})
 }

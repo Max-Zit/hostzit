@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/max-zit/hostzit/internal/auth"
+	"github.com/max-zit/hostzit/internal/helper"
 	"github.com/max-zit/hostzit/internal/hosting"
 	"github.com/max-zit/hostzit/internal/store"
 )
@@ -107,15 +109,21 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 	}
 	finished := false
 	if st == nil {
-		// was the folder there before? Only a folder this call made is
-		// removed again when the copy cannot be finished (a half copy
-		// counts against the disk space; an older folder may hold the
-		// customer's files)
+		// Only a folder this call made is removed again when the copy
+		// cannot be finished (a half copy counts against the disk space;
+		// an older folder may hold the customer's files). The folder is
+		// made here with mkdir-new, which never takes one that is there
+		// already, so "made by this call" comes from the operation itself
+		// (no check before that could be overtaken).
 		folderNew := false
-		if _, serr := s.worker2(ctx, by, c, "stat", hosting.SiteDir(domain)); serr != nil && strings.Contains(serr.Error(), "not found") {
+		var made helper.WorkerResp
+		if s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "mkdir-new", Path: hosting.SiteDir(domain)}}, &made) == nil && made.Count == 1 {
 			folderNew = true
 		}
 		if st, err = s.addSite(ctx, by, c, domain, false); err != nil && st == nil {
+			if folderNew {
+				_, _ = s.worker2(context.WithoutCancel(ctx), by, c, "delete", hosting.SiteDir(domain))
+			}
 			return nil, err
 		}
 		// a staging copy that cannot be finished takes its new site away
@@ -147,20 +155,32 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 	if err != nil {
 		return nil, err
 	}
+	// the database user of the same name: one the customer already has is
+	// never dropped by the clean-up below
+	users, err := s.store.DBUsers(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	userExisted := slices.ContainsFunc(users, func(u *store.DBUser) bool { return u.Name == dbName })
+	// The staging database does not check the package's database limit
+	// (0.13 did not either: customers at their limit can still make a
+	// staging copy); it counts toward the limit from then on.
 	err = s.store.AddDatabase(ctx, c.ID, dbName)
 	if err != nil && !errors.Is(err, store.ErrConflict) {
 		return nil, err
 	}
 	if err == nil {
-		// the staging database (and its user of the same name) are new:
-		// a copy that cannot be finished drops them again
+		// the staging database is new (and its user, unless it was there
+		// before): a copy that cannot be finished drops them again
 		defer func() {
 			if !finished {
 				bg := context.WithoutCancel(ctx)
 				_ = s.call(bg, by, "db.drop", map[string]string{"account": c.Username, "name": dbName}, nil)
-				_ = s.call(bg, by, "db.user.drop", map[string]string{"account": c.Username, "user": dbName}, nil)
 				_ = s.store.DeleteDatabase(bg, c.ID, dbName)
-				_ = s.store.DeleteDBUser(bg, c.ID, dbName)
+				if !userExisted {
+					_ = s.call(bg, by, "db.user.drop", map[string]string{"account": c.Username, "user": dbName}, nil)
+					_ = s.store.DeleteDBUser(bg, c.ID, dbName)
+				}
 			}
 		}()
 	}

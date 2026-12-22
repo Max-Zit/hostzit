@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -73,7 +74,11 @@ func TestOIDCProvider(t *testing.T) {
 	if st, _, loc := c.get(authURL); st != http.StatusSeeOther || !strings.HasPrefix(loc, "/login?next=") {
 		t.Fatalf("anonymous authorize: %d %s", st, loc)
 	}
+	// signed in ten minutes ago (the session's time is auth_time)
+	signedIn := time.Now().Add(-10 * time.Minute)
+	e.st.SetClock(func() time.Time { return signedIn })
 	c.ok("/login", url.Values{"username": {"shop"}, "password": {"shop password 123"}})
+	e.st.SetClock(time.Now)
 	// a redirect address that is not registered never gets a code
 	bad := strings.Replace(authURL, url.QueryEscape(redirect), url.QueryEscape("https://evil.example/cb"), 1)
 	if st, _, loc := c.get(bad); st != http.StatusBadRequest || loc != "" {
@@ -146,6 +151,7 @@ func TestOIDCProvider(t *testing.T) {
 		Email    string   `json:"email"`
 		AMR      []string `json:"amr"`
 		Locales  string   `json:"ui_locales"`
+		AuthTime int64    `json:"auth_time"`
 	}
 	if err := tok.Claims(keys[0].Key, &std, &extra); err != nil {
 		t.Fatal(err)
@@ -153,6 +159,9 @@ func TestOIDCProvider(t *testing.T) {
 	if std.Issuer != "https://host1.hostzit.test:8443" || std.Subject != cust.UUID || !std.Audience.Contains("emailzit") || extra.Nonce != "n-1" ||
 		extra.Username != "shop" || extra.Email != "s@example.com" || len(extra.AMR) == 0 || extra.Locales == "" {
 		t.Fatalf("claims %+v %+v", std, extra)
+	}
+	if extra.AuthTime != signedIn.Unix() {
+		t.Fatalf("auth_time %d, signed in at %d", extra.AuthTime, signedIn.Unix())
 	}
 	// userinfo with the access token
 	req, _ := http.NewRequest(http.MethodGet, e.panel.URL+"/oidc/userinfo", nil)

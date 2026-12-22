@@ -142,6 +142,8 @@ func run() error {
 	}
 	go func() { <-ctx.Done(); _ = l.Close() }()
 	go h.RunMailer(ctx)
+	// leftovers of a crash: temporary database users and their option files
+	go h.RunTempDBUserSweep(ctx)
 	log.Info("HostZit helper started", "version", version, "socket", *socket, "panel_uid", h.PanelUID, "ops", len(h.Ops()))
 	return h.Serve(ctx, l)
 }

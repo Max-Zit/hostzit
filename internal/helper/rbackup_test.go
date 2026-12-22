@@ -1,6 +1,8 @@
 package helper
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,6 +82,31 @@ func TestSFTPTargetChecked(t *testing.T) {
 		h, _, _, _ := newTest(t)
 		if _, err := h.resticCmd(RemoteDest{Type: "sftp", User: bad[0], Host: bad[1], Key: "k"}); err == nil {
 			t.Errorf("restic command built for %q", bad)
+		}
+	}
+}
+
+// A local backup folder that is (or lies below) a link into a refused
+// folder is refused like the folder itself.
+func TestResticCmdLocalLinks(t *testing.T) {
+	root := t.TempDir()
+	h := New(&OS{Root: root})
+	for _, d := range []string{"home/shop", "var/lib/hostzit/cages", "srv/real", "mnt"} {
+		_ = os.MkdirAll(filepath.Join(root, d), 0o755)
+	}
+	if err := os.Symlink(filepath.Join("..", "home", "shop"), filepath.Join(root, "srv", "shop")); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	_ = os.Symlink(filepath.Join("..", "var", "lib", "hostzit"), filepath.Join(root, "mnt", "hz"))
+	_ = os.Symlink("real", filepath.Join(root, "srv", "fine"))
+	for _, bad := range []string{"/srv/shop", "/srv/shop/backups", "/srv/shop/new/deeper", "/mnt/hz/cages", "/mnt/hz/not-yet"} {
+		if _, err := h.resticCmd(RemoteDest{Type: "local", Path: bad}); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	for _, good := range []string{"/srv/fine", "/srv/fine/new", "/srv/real", "/var/backups/hostzit"} {
+		if _, err := h.resticCmd(RemoteDest{Type: "local", Path: good}); err != nil {
+			t.Errorf("%s refused: %v", good, err)
 		}
 	}
 }

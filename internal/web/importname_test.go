@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/max-zit/hostzit/internal/hosting"
+	"github.com/max-zit/hostzit/internal/store"
 )
 
 // Names out of an import archive (HostZit or cPanel) pass the same checks
@@ -102,5 +103,25 @@ func TestImportZoneNames(t *testing.T) {
 	}
 	if z, err := e.st.ZoneFor(ctx, "alpha.example.com"); err != nil || z.CustomerID == beta.ID {
 		t.Fatalf("alpha's zone taken: %+v %v", z, err)
+	}
+}
+
+// A move or an import keeps the account's name with the rules of existing
+// accounts: a name a new account may not take (git, redis) is accepted
+// there; reserved names stay refused everywhere.
+func TestImportKeepsExistingNames(t *testing.T) {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"9"}, "max_dbs": {"1"}, "max_zones": {"9"}, "disk_mb": {"100"}, "inodes": {"0"},
+		"cpu_percent": {"100"}, "memory_mb": {"512"}, "processes": {"50"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"16"}})
+	if _, err := e.st.CreateCustomer(ctx, store.NewCustomer{Username: "git", PackageID: 1, Password: "a long password 123"}); err == nil {
+		t.Fatal("new account git accepted")
+	}
+	if _, err := e.st.CreateCustomer(ctx, store.NewCustomer{Username: "git", PackageID: 1, Password: "a long password 123", Existing: true}); err != nil {
+		t.Fatalf("moved account git refused: %v", err)
+	}
+	if _, err := e.st.CreateCustomer(ctx, store.NewCustomer{Username: "hzq", PackageID: 1, Password: "a long password 123", Existing: true}); err == nil {
+		t.Fatal("reserved name accepted for a move")
 	}
 }

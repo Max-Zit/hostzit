@@ -188,15 +188,24 @@ type backupArgs struct {
 // names in the account's tmp: two at once would pack each other's files.
 var backupLocks sync.Map // account → chan struct{} (capacity 1)
 
+// backupLockWait: how long a second archive of the same account waits for
+// the first before it is refused. The first may run for many minutes; the
+// op's own timeout (30 minutes) would hold the caller (a panel job, the
+// nightly run) that long for nothing.
+var backupLockWait = 5 * time.Second
+
 func lockBackup(ctx context.Context, account string) (func(), error) {
 	v, _ := backupLocks.LoadOrStore(account, make(chan struct{}, 1))
 	ch := v.(chan struct{})
+	wait := time.NewTimer(backupLockWait)
+	defer wait.Stop()
 	select {
 	case ch <- struct{}{}:
 		return func() { <-ch }, nil
+	case <-wait.C:
 	case <-ctx.Done():
-		return nil, userErr("another backup of this account is still being made")
 	}
+	return nil, userErr("a backup of this account is still being made; try again when it is done")
 }
 
 // backupCreate makes ~/backups/<name>.tar.gz: the home (without backups),
