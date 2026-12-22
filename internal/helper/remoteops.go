@@ -5,80 +5,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/max-zit/hostzit/internal/hosting"
 )
-
-type remoteBackupArgs struct {
-	backupArgs
-	Dest RemoteDest `json:"dest"`
-	Keep int        `json:"keep"`
-}
-
-// backupRemote makes an account backup in the account's private tmp,
-// uploads it to <path>/<account>/<name>.tar.gz and keeps the newest Keep.
-func (h *Helper) backupRemote(ctx context.Context, a remoteBackupArgs) (any, error) {
-	if err := hosting.ValidAccount(a.Account); err != nil {
-		return nil, userErr(err.Error())
-	}
-	uid, ok := h.lookupID(ctx, "passwd", a.Account)
-	if !ok {
-		return nil, userErr("no such account")
-	}
-	a.toTmp = true
-	res, err := h.backupCreate(ctx, a.backupArgs)
-	if err != nil {
-		return nil, err
-	}
-	file, _ := res.(map[string]any)["file"].(string)
-	defer os.Remove(file)
-	// The archive lies in a folder the account can write: open it without
-	// following links and only if the account made it.
-	f, err := os.OpenFile(file, os.O_RDONLY|noFollowFile, 0) // #nosec G304 -- the account's private tmp, checked below
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if owner, ok := fileOwner(st); !st.Mode().IsRegular() || !ok || owner != uid {
-		return nil, userErr("the archive is not a file of the account")
-	}
-	store, hostKey, err := a.Dest.open(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer store.Close()
-	key := a.Dest.key(a.Account, a.Name+".tar.gz")
-	if err := store.Put(ctx, key, f, st.Size()); err != nil {
-		return nil, userErr("upload failed: " + err.Error())
-	}
-	pruned := 0
-	if a.Keep > 0 {
-		objs, err := store.List(ctx, a.Dest.key(a.Account)+"/")
-		if err == nil {
-			var arch []string
-			for _, o := range objs {
-				if strings.HasSuffix(o.Key, ".tar.gz") {
-					arch = append(arch, o.Key)
-				}
-			}
-			sort.Strings(arch) // names carry the time: oldest first
-			for len(arch) > a.Keep {
-				if store.Delete(ctx, arch[0]) == nil {
-					pruned++
-				}
-				arch = arch[1:]
-			}
-		}
-	}
-	return map[string]any{"key": key, "size": st.Size(), "pruned": pruned, "host_key": hostKey}, nil
-}
 
 type remoteDestArgs struct {
 	Dest    RemoteDest `json:"dest"`
@@ -172,7 +103,6 @@ func (h *Helper) backupRemoteFetch(ctx context.Context, a remoteDestArgs) (any, 
 
 func init() {
 	moreOps = append(moreOps, func(h *Helper) {
-		h.ops["backup.remote"] = op{handle(h.backupRemote), false}
 		h.ops["backup.remote.test"] = op{handle(h.backupRemoteTest), false}
 		h.ops["backup.remote.list"] = op{handle(h.backupRemoteList), false}
 		h.ops["backup.remote.fetch"] = op{handle(h.backupRemoteFetch), false}

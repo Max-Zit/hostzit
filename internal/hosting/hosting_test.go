@@ -14,7 +14,7 @@ func TestValidAccount(t *testing.T) {
 			t.Errorf("%q refused: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "ab", "1abc", "Abc", "ab-c", "ab_c", "a2345678901234567", "root", "mysql", "abc\n", "abc ", "../x", "ab$c", "hostzit"} {
+	for _, bad := range []string{"", "ab", "1abc", "Abc", "ab-c", "ab_c", "a2345678901234567", "root", "mysql", "abc\n", "abc ", "../x", "ab$c", "hostzit", "hzq"} {
 		if ValidAccount(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}

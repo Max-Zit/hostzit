@@ -35,6 +35,8 @@ var reservedAccounts = map[string]bool{
 	"www": true, "ftp": true, "test": true, "cpanel": true, "whm": true, "panel": true, "api": true, "acme": true,
 	"cache": true, "tmp": true, "var": true, "home": true, "usr": true, "etc": true, "run": true, "dev": true, "proc": true,
 	"sys0": true, "operator": true, "support": true, "staff": true, "users": true, "nogroup": true, "shadow": true,
+	// prefix of the temporary database users (hzq_<account>_…)
+	"hzq": true,
 }
 
 // ValidAccount checks an account (Linux user) name.

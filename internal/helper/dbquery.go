@@ -152,14 +152,7 @@ func (h *Helper) tempDBUser(ctx context.Context, account string, uid int, dbs []
 // rootCreate (O_EXCL, no links, owned by the account). Tests (a temporary
 // root, no root rights) only create it.
 func (h *Helper) writeAccountTmp(full string, uid int, data []byte) error {
-	var f *os.File
-	var err error
-	if o, ok := h.Sys.(*OS); ok && o.Root != "" {
-		_ = os.MkdirAll(filepath.Dir(full), 0o700)
-		f, err = os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollowFile, 0o600) // #nosec G304 -- random name in the test root
-	} else {
-		f, err = rootCreate(full, uid)
-	}
+	f, err := h.createAccountTmp(full, uid)
 	if err != nil {
 		return err
 	}
@@ -173,6 +166,16 @@ func (h *Helper) writeAccountTmp(full string, uid int, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// createAccountTmp is the rootCreate of writeAccountTmp (full: the real
+// path, see realPath).
+func (h *Helper) createAccountTmp(full string, uid int) (*os.File, error) {
+	if o, ok := h.Sys.(*OS); ok && o.Root != "" {
+		_ = os.MkdirAll(filepath.Dir(full), 0o700)
+		return os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollowFile, 0o600) // #nosec G304 -- random name in the test root
+	}
+	return rootCreate(full, uid)
 }
 
 // parseResultSets reads the --xml output of the MariaDB client.
@@ -254,29 +257,42 @@ func (h *Helper) dbExport(ctx context.Context, a dbExportArgs) (any, error) {
 	if !ok {
 		return nil, userErr("no such account")
 	}
-	tmp := hosting.TmpDir(a.Account)
-	name := randomName("export-", ".sql")
-	f, err := rootCreate(filepath.Join(tmp, name), uid)
+	file, err := h.dumpToHome(ctx, a.Account, uid, a.Name, a.Name+"-"+time.Now().UTC().Format("20060102-150405")+".sql.gz")
 	if err != nil {
 		return nil, err
+	}
+	return map[string]any{"file": file}, nil
+}
+
+// dumpToHome writes a gzip dump of a database as ~/backups/<final> and
+// answers its path in the home ("backups/<final>").
+func (h *Helper) dumpToHome(ctx context.Context, account string, uid int, db, final string) (string, error) {
+	tmp := h.realPath(hosting.TmpDir(account))
+	name := randomName("export-", ".sql")
+	f, err := h.createAccountTmp(filepath.Join(tmp, name), uid)
+	if err != nil {
+		return "", err
 	}
 	defer func() {
 		_ = os.Remove(filepath.Join(tmp, name))
 		_ = os.Remove(filepath.Join(tmp, name+".gz"))
 	}()
-	out, err := h.dumpTo(ctx, a.Name, f)
+	out, err := h.dumpTo(ctx, db, f)
 	_ = f.Close()
 	if err != nil {
-		return nil, fmt.Errorf("dump: %v %s", err, tail(out, 200))
+		return "", fmt.Errorf("dump: %v %s", err, tail(out, 200))
 	}
-	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/gzip", "-f", "/tmp/"+name); err != nil {
-		return nil, userErr("compressing failed: " + tail(string(out)+" "+err.Error(), 200))
+	if out, err := h.inCage(ctx, account, nil, "/usr/bin/gzip", "-f", "/tmp/"+name); err != nil {
+		return "", userErr("compressing failed: " + tail(string(out)+" "+err.Error(), 200))
 	}
-	final := a.Name + "-" + time.Now().UTC().Format("20060102-150405") + ".sql.gz"
-	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "/tmp/"+name+".gz", hosting.HomeDir(a.Account)+"/backups/"+final); err != nil {
-		return nil, userErr("moving the export failed: " + tail(string(out)+" "+err.Error(), 200))
+	backups := hosting.HomeDir(account) + "/backups"
+	if out, err := h.inCage(ctx, account, nil, "/usr/bin/mkdir", "-p", backups); err != nil {
+		return "", userErr("the folder backups could not be made: " + tail(string(out)+" "+err.Error(), 200))
 	}
-	return map[string]any{"file": "backups/" + final}, nil
+	if out, err := h.inCage(ctx, account, nil, "/usr/bin/mv", "/tmp/"+name+".gz", backups+"/"+final); err != nil {
+		return "", userErr("moving the export failed: " + tail(string(out)+" "+err.Error(), 200))
+	}
+	return "backups/" + final, nil
 }
 
 func init() {

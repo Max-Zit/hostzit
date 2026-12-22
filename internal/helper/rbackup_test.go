@@ -33,7 +33,7 @@ func TestResticCmd(t *testing.T) {
 	if j := strings.Join(argv, " "); !strings.Contains(j, "s3:https://s3.amazonaws.com/bk/p/restic") || !strings.Contains(j, "AWS_SECRET_ACCESS_KEY=s") {
 		t.Fatalf("s3: %s", j)
 	}
-	for _, bad := range []RemoteDest{{Type: "local", Path: "/"}, {Type: "local", Path: "/home/x"}, {Type: "sftp", Host: "h", User: "u"}, {Type: "s3", Bucket: "b"}, {Type: "ftp"}} {
+	for _, bad := range []RemoteDest{{Type: "local", Path: "/"}, {Type: "local", Path: "/home/x"}, {Type: "local", Path: "/./home"}, {Type: "local", Path: "//home/x"}, {Type: "local", Path: "/a/../home"}, {Type: "local", Path: "/var/lib/hostzit"}, {Type: "local", Path: "/var/lib/hostzit/tmp"}, {Type: "local", Path: "/./var/lib/hostzit/cages"}, {Type: "sftp", Host: "h", User: "u"}, {Type: "s3", Bucket: "b"}, {Type: "ftp"}} {
 		if _, err := h.resticCmd(bad); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}

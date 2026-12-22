@@ -17,8 +17,11 @@ import (
 // passwords never appear in it — only their mysql_native_password hash,
 // which is hex.
 
+// sql runs statements as root. They go over stdin, not as -e in the
+// command line: they may hold a password hash, and any local user can read
+// a process's arguments (ps, /proc/<pid>/cmdline).
 func (h *Helper) sql(ctx context.Context, q string) (string, error) {
-	out, err := h.Sys.Run(ctx, nil, "mariadb", "--batch", "--skip-column-names", "-e", q)
+	out, err := h.Sys.Run(ctx, []byte(q+"\n"), "mariadb", "--batch", "--skip-column-names")
 	return string(out), err
 }
 

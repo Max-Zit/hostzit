@@ -118,3 +118,108 @@ func TestRestoreChecksAllFirst(t *testing.T) {
 		t.Fatalf("left behind: %v", ents)
 	}
 }
+
+// rawBackup builds an unencrypted backup from entries (name, data).
+func rawBackup(t *testing.T, entries ...[2]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	now := time.Now()
+	raw, _ := json.Marshal(Manifest{Format: 1, Product: "HostZit", Created: now})
+	if err := addBytes(tw, manifestName, raw, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if err := addBytes(tw, e[0], []byte(e[1]), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
+// A backup without secret.key is refused before anything is touched:
+// restored, every stored secret would be unreadable without an error.
+func TestRestoreNeedsSecretKey(t *testing.T) {
+	b := rawBackup(t, [2]string{databaseName, "rows"}, [2]string{"files/tls/console.key", "NEW"})
+	dst := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dst, "secret.key"), []byte("OLD"), 0o600)
+	called := false
+	_, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error {
+		called = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "secret.key") || called {
+		t.Fatalf("err %v, database restored %v", err, called)
+	}
+	if ents, _ := os.ReadDir(dst); len(ents) != 1 {
+		t.Fatalf("files changed: %v", ents)
+	}
+}
+
+// The files go first (the replaced ones stay as .old); a failed database
+// puts them back as they were.
+func TestRestoreFilesFirstAndBack(t *testing.T) {
+	b := rawBackup(t, [2]string{databaseName, "rows"}, [2]string{"files/secret.key", "NEW KEY"}, [2]string{"files/tls/console.key", "NEW TLS"})
+	dst := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dst, "secret.key"), []byte("OLD KEY"), 0o600)
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(rel)))
+		if err != nil {
+			return "<" + err.Error() + ">"
+		}
+		return string(b)
+	}
+	_, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error {
+		// the files are in place when the database is restored
+		if read("secret.key") != "NEW KEY" || read("tls/console.key") != "NEW TLS" {
+			t.Errorf("files not restored before the database: %q %q", read("secret.key"), read("tls/console.key"))
+		}
+		return errors.New("broken dump")
+	})
+	if err == nil || !strings.Contains(err.Error(), "put back") {
+		t.Fatalf("broken database: %v", err)
+	}
+	if read("secret.key") != "OLD KEY" {
+		t.Fatalf("secret.key not put back: %q", read("secret.key"))
+	}
+	if _, err := os.Stat(filepath.Join(dst, "tls", "console.key")); !os.IsNotExist(err) {
+		t.Fatal("new file left after a failed restore")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "secret.key.old")); !os.IsNotExist(err) {
+		t.Fatal(".old left after putting back")
+	}
+	// a good restore keeps the replaced file as .old
+	if _, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if read("secret.key") != "NEW KEY" || read("secret.key.old") != "OLD KEY" || read("tls/console.key") != "NEW TLS" {
+		t.Fatalf("after restore: %q %q %q", read("secret.key"), read("secret.key.old"), read("tls/console.key"))
+	}
+}
+
+// A folder of the data directory that is a link (the service user could
+// point tls/ anywhere) is refused, not followed.
+func TestRestoreRefusesLinkedFolder(t *testing.T) {
+	b := rawBackup(t, [2]string{databaseName, "rows"}, [2]string{"files/secret.key", "NEW KEY"}, [2]string{"files/tls/console.key", "NEW TLS"})
+	dst, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(dst, "tls")); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	called := false
+	_, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error {
+		called = true
+		return nil
+	})
+	if err == nil || called {
+		t.Fatalf("restored through a linked folder: %v", err)
+	}
+	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+		t.Fatalf("written through the link: %v", ents)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "secret.key")); !os.IsNotExist(err) {
+		t.Fatal("secret.key left after a refused restore")
+	}
+}

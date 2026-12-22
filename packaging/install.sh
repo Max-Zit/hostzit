@@ -250,7 +250,10 @@ else
 	done
 	[ $OK = 1 ] || { echo "the release is not signed with a HostZit release key" >&2; exit 1; }
 	ARCH=$(dpkg --print-architecture)
-	eval "$(awk -v arch="linux-$ARCH" '
+	# the values are read as plain lines (never run as shell code) and
+	# checked before use
+	REL_VERSION="" PKG="" PKG_SHA=""
+	{ read -r REL_VERSION; read -r PKG; read -r PKG_SHA; } < <(awk -v arch="linux-$ARCH" '
 		/^  "version":/ { ver = $2; gsub(/[",]/, "", ver) }
 		/^    \{/ { name = kind = format = sum = plat = "" }
 		/"name":/ { name = $2; gsub(/[",]/, "", name) }
@@ -259,8 +262,8 @@ else
 		/"platform":/ { plat = $2; gsub(/[",]/, "", plat) }
 		/"sha256":/ { sum = $2; gsub(/[",]/, "", sum) }
 		/^    \}/ { if (kind == "server" && format == "deb" && plat == arch) { pkg = name; pkgsum = sum } }
-		END { printf "REL_VERSION=%s\nPKG=%s\nPKG_SHA=%s\n", ver, pkg, pkgsum }
-	' "$WORK/manifest.json")"
+		END { printf "%s\n%s\n%s\n", ver, pkg, pkgsum }
+	' "$WORK/manifest.json") || true
 	case "$REL_VERSION" in *[!0-9.]*|"") echo "the release manifest has no valid version" >&2; exit 1 ;; esac
 	# a mirror serves one release whatever --version asks for, and an old
 	# signed manifest stays valid: install only the version asked for
@@ -268,6 +271,8 @@ else
 		echo "the release source offers version $REL_VERSION, not $HZ_VERSION" >&2; exit 1
 	fi
 	case "$PKG" in ""|*/*|*..*) echo "the release has no package for $ARCH" >&2; exit 1 ;; esac
+	[[ $PKG =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "the release has no valid package name" >&2; exit 1; }
+	[[ $PKG_SHA =~ ^[0-9a-f]{64}$ ]] || { echo "the release has no valid checksum for $PKG" >&2; exit 1; }
 	curl -fsSL -o "$WORK/$PKG" "$BASE/$PKG"
 	echo "$PKG_SHA  $WORK/$PKG" | sha256sum -c - >/dev/null || { echo "the checksum of $PKG does not match the signed release" >&2; exit 1; }
 	apt-get -y -q install "$WORK/$PKG"
