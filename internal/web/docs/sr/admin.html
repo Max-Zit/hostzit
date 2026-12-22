@@ -50,7 +50,7 @@ systemctl restart hostzit-helper hostzit-server</pre>
 <p>Bazu vratite pre nego što instalirate stariji paket, da bi stariji panel krenuo sa svojom bazom. Panel sam ne nudi starije izdanje (instalira samo novija).</p>
 
 <h2 id="restore">Obnova panela</h2>
-<p>Na novom serveru: instalirajte HostZit, zaustavite <code>hostzit-server</code>, kao root pokrenite <code>sh -c 'set -a; . /etc/hostzit/server.env; hostzit-server --restore FAJL.hzb'</code> (traži se lozinka kopije; prvo se proverava ceo fajl, a kopija bez <code>secret.key</code> se odbija; prvo se vraćaju ključ i sertifikati, fajlovi koje zamenjuju ostaju pored njih kao <code>*.old</code>, zatim se zamenjuje baza, a ako to ne uspe fajlovi se vraćaju kakvi su bili; vraćeni fajlovi dobijaju vlasnika direktorijuma sa podacima), pokrenite servis i za svakog korisnika kliknite <b>Podesi ponovo</b>. Fajlovi i baze korisnika dolaze iz njihovih rezervnih kopija.</p>
+<p>Na novom serveru: instalirajte HostZit, zaustavite <code>hostzit-server</code>, kao root pokrenite <code>sh -c 'set -a; . /etc/hostzit/server.env; hostzit-server --restore FAJL.hzb'</code> (traži se lozinka kopije; prvo se proverava ceo fajl, a kopija bez <code>secret.key</code> se odbija; prvo se vraćaju ključ i sertifikati, fajlovi koje zamenjuju ostaju pored njih kao <code>*.old</code> dok se zamenjuje baza; ako to ne uspe fajlovi se vraćaju kakvi su bili, a ako uspe fajlovi <code>*.old</code> se brišu (stari ključevi se ne čuvaju); vraćeni fajlovi dobijaju vlasnika direktorijuma sa podacima), pokrenite servis i za svakog korisnika kliknite <b>Podesi ponovo</b>. Fajlovi i baze korisnika dolaze iz njihovih rezervnih kopija.</p>
 
 <h2 id="cli">Komandna linija</h2>
 <pre>hostzit-server --unblock-ip ADRESA|all       ukida blokadu prijave

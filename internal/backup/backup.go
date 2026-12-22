@@ -251,9 +251,10 @@ type RestoreDB func(ctx context.Context, r io.Reader) error
 // folder first, so a cut file or an unexpected entry stops the restore
 // before anything is touched. A backup without secret.key is refused: the
 // stored passwords and keys could not be read without it. Then the files
-// go into dataDir (the ones they replace stay as <name>.old) and the
-// database is restored (one transaction); when the database fails, the
-// files are put back as they were.
+// go into dataDir (the ones they replace are kept as <name>.old until the
+// end) and the database is restored (one transaction); when the database
+// fails, the files are put back as they were, else the .old files are
+// removed.
 //
 // The command is usually run as root, while dataDir belongs to the service
 // user (hostzit): the staging folder is a new private folder on disk next to
@@ -262,7 +263,12 @@ type RestoreDB func(ctx context.Context, r io.Reader) error
 // through a link) that get the owner of dataDir; folders on the way that
 // are links are refused. The server must not run meanwhile.
 func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, restoreDB RestoreDB) (*Manifest, error) {
-	dataDir = filepath.Clean(dataDir)
+	// the data folder itself may be a link (moved to another disk): its
+	// real place is used; links inside it are still refused below
+	dataDir, err := filepath.EvalSymlinks(filepath.Clean(dataDir))
+	if err != nil {
+		return nil, err
+	}
 	tr, err := open(r, passphrase)
 	if err != nil {
 		return nil, err
@@ -345,6 +351,14 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 			return nil, fmt.Errorf("database: %w (putting the files back failed too: %v; the earlier files are the *.old ones)", err, perr)
 		}
 		return nil, fmt.Errorf("database: %w (the files were put back)", err)
+	}
+	// the replaced files (the old secret.key, TLS keys) are not kept: the
+	// database they belonged to is gone, and a key left lying around is
+	// one more key to protect
+	for _, p := range placed {
+		if p.old {
+			_ = root.Remove(p.rel + ".old")
+		}
 	}
 	return m, nil
 }
