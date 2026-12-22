@@ -277,20 +277,16 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	}
 	// DNS zones: the old server's address becomes this one's
 	for zone, recs := range m.Zones {
-		if m.ServerIPv4 != "" && hs.IPv4 != "" {
-			for i := range recs {
-				if recs[i].Type == "A" && recs[i].Content == m.ServerIPv4 {
-					recs[i].Content = hs.IPv4
+		s.importZone(ctx, by, c, zone, func(string) []hosting.Record {
+			if m.ServerIPv4 != "" && hs.IPv4 != "" {
+				for i := range recs {
+					if recs[i].Type == "A" && recs[i].Content == m.ServerIPv4 {
+						recs[i].Content = hs.IPv4
+					}
 				}
 			}
-		}
-		z, err := s.store.CreateZone(ctx, c.ID, zone, recs)
-		if err != nil {
-			rep.Notes = append(rep.Notes, "DNS "+zone+": "+err.Error())
-			continue
-		}
-		_ = s.applyZone(ctx, by, z)
-		rep.Zones++
+			return recs
+		}, rep)
 	}
 	// cron jobs
 	for _, j := range m.Cron {

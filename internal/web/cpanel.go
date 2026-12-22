@@ -328,6 +328,30 @@ func (s *Server) importAliases(ctx context.Context, c *store.Customer, site stri
 	return out
 }
 
+// importZone creates a DNS zone out of an import archive (HostZit or
+// cPanel). Its name passes the checks of a new website first (importName:
+// not a name of this server, not at or below another account's zone or
+// website, not the provider's own domain): a refused zone is a note of the
+// report, like a refused website. recs makes the records for the
+// normalised name.
+func (s *Server) importZone(ctx context.Context, by string, c *store.Customer, raw string, recs func(zone string) []hosting.Record, rep *ImportReport) {
+	zone, err := s.importName(ctx, c, raw)
+	if err != nil {
+		if zone == "" {
+			zone = raw
+		}
+		rep.Notes = append(rep.Notes, "DNS "+zone+": the zone was not imported: "+err.Error())
+		return
+	}
+	z, err := s.store.CreateZone(ctx, c.ID, zone, recs(zone))
+	if err != nil {
+		rep.Notes = append(rep.Notes, "DNS "+zone+": "+err.Error())
+		return
+	}
+	_ = s.applyZone(ctx, by, z)
+	rep.Zones++
+}
+
 // importCPanel creates the account from a cpmove archive in ImportDir.
 func (s *Server) importCPanel(ctx context.Context, by, file, username string, packageID int64) (_ *ImportReport, err error) {
 	rep := &ImportReport{}
@@ -463,18 +487,7 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 	}
 	// DNS zones (the old server's address becomes this server's)
 	for zone, text := range m.Zones {
-		z, err := hosting.NormalizeDomain(zone)
-		if err != nil {
-			continue
-		}
-		recs := parseZone(text, z, m.IP, hs.IPv4)
-		zz, err := s.store.CreateZone(ctx, c.ID, z, recs)
-		if err != nil {
-			rep.Notes = append(rep.Notes, "DNS "+z+": "+err.Error())
-			continue
-		}
-		_ = s.applyZone(ctx, by, zz)
-		rep.Zones++
+		s.importZone(ctx, by, c, zone, func(z string) []hosting.Record { return parseZone(text, z, m.IP, hs.IPv4) }, rep)
 	}
 	// databases: names stay when the account name stays (cPanel uses the same prefix)
 	for _, db := range m.DBs {

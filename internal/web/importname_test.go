@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/max-zit/hostzit/internal/hosting"
 )
 
 // Names out of an import archive (HostZit or cPanel) pass the same checks
@@ -60,5 +62,45 @@ func TestImportNames(t *testing.T) {
 	b.ok("/login", url.Values{"username": {"beta"}, "password": {"beta password 123"}})
 	if st, body, _ := b.post("/sites/new", url.Values{"domain": {"cp.panel-example.net"}}); st != http.StatusBadRequest || !strings.Contains(body, "names of the server itself") {
 		t.Fatalf("panel host as a website: %d\n%s", st, firstLine(body))
+	}
+}
+
+// DNS zones out of an import archive pass the same name checks: a zone at
+// or below another account's zone, a name of the server or the provider's
+// domain is refused and noted; a free one is created.
+func TestImportZoneNames(t *testing.T) {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	a.ok("/settings/hosting", url.Values{"mode": {"shared"}, "server_name": {"host1.hostzit.test"}, "ipv4": {"192.0.2.10"}, "nameservers": {"ns1.hostzit.test\nns2.hostzit.test"},
+		"default_php": {"8.4"}, "grace_days": {"14"}, "spf": {"v=spf1 a mx ~all"}})
+	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"9"}, "max_dbs": {"1"}, "max_zones": {"9"}, "disk_mb": {"100"}, "inodes": {"0"},
+		"cpu_percent": {"100"}, "memory_mb": {"512"}, "processes": {"50"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"16"}})
+	a.ok("/customers/new", url.Values{"username": {"alpha"}, "package": {"1"}, "domain": {"alpha.example.com"}, "dns": {"on"}, "password": {"alpha password 123"}})
+	a.ok("/customers/new", url.Values{"username": {"beta"}, "package": {"1"}, "password": {"beta password 123"}})
+	e.srv.Wait()
+	beta, err := e.st.CustomerByRef(ctx, "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &ImportReport{}
+	recs := func(string) []hosting.Record { return nil }
+	for _, z := range []string{"alpha.example.com", "shop.alpha.example.com", "host1.hostzit.test", "other.hostzit.test", "Beta.Example.ORG."} {
+		e.srv.importZone(ctx, "test", beta, z, recs, rep)
+	}
+	if rep.Zones != 1 || len(rep.Notes) != 4 {
+		t.Fatalf("zones %d, notes %q", rep.Zones, rep.Notes)
+	}
+	for i, n := range rep.Notes {
+		if !strings.Contains(n, "the zone was not imported") {
+			t.Errorf("note %d: %q", i, n)
+		}
+	}
+	zones, _ := e.st.Zones(ctx, beta.ID)
+	if len(zones) != 1 || zones[0].Name != "beta.example.org" {
+		t.Fatalf("zones of beta: %+v", zones)
+	}
+	if z, err := e.st.ZoneFor(ctx, "alpha.example.com"); err != nil || z.CustomerID == beta.ID {
+		t.Fatalf("alpha's zone taken: %+v %v", z, err)
 	}
 }
