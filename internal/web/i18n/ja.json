@@ -220,7 +220,7 @@
   "Choose an EmailZit that gave a relay login and serves all customers.": "リレーのログインを発行し、すべての顧客に対応する EmailZit を選択してください。",
   "Choose an EmailZit that gave a relay login.": "リレーのログインを発行した EmailZit を選択してください。",
   "Choose an administrator name other than admin (3–60 letters, digits, . _ @ -).": "admin 以外の管理者名を選んでください（3～60 文字の英字・数字・. _ @ -）。",
-  "Choose another folder for the backups (not / or /home).": "バックアップ用に別のフォルダーを選んでください（/ や /home は不可）。",
+  "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).": "バックアップ用に別のフォルダーを選んでください（/、/home、一時フォルダー、HostZit 自身のフォルダーは不可）。",
   "Choose one of your websites.": "サイトを 1 つ選択してください。",
   "Choose the extensions and php.ini values of your websites per PHP version (the PHP version itself is chosen per website). Empty fields keep the server's values; memory and upload size can be at most what your package allows.": "PHP バージョンごとにサイトの拡張機能と php.ini の値を選びます（PHP バージョン自体はサイトごとに選びます）。空欄はサーバーの値のままです。メモリとアップロードサイズはパッケージで許可された値までです。",
   "Chosen (not used while the rule is off):": "選択中（ルールがオフの間は使われません）：",

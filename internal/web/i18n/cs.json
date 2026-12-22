@@ -220,7 +220,7 @@
   "Choose an EmailZit that gave a relay login and serves all customers.": "Vyberte EmailZit, který vydal přihlášení k relay a obsluhuje všechny zákazníky.",
   "Choose an EmailZit that gave a relay login.": "Vyberte EmailZit, který vydal přihlášení k relay.",
   "Choose an administrator name other than admin (3–60 letters, digits, . _ @ -).": "Zvolte jiné jméno administrátora než admin (3–60 písmen, číslic, . _ @ -).",
-  "Choose another folder for the backups (not / or /home).": "Zvolte pro zálohy jinou složku (ne / ani /home).",
+  "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).": "Zvolte pro zálohy jinou složku (ne /, /home, dočasné složky ani vlastní složky HostZitu).",
   "Choose one of your websites.": "Vyberte jeden ze svých webů.",
   "Choose the extensions and php.ini values of your websites per PHP version (the PHP version itself is chosen per website). Empty fields keep the server's values; memory and upload size can be at most what your package allows.": "Zvolte rozšíření a hodnoty php.ini svých webů pro každou verzi PHP (samotná verze PHP se volí u webu). Prázdná pole ponechají hodnoty serveru; paměť a velikost nahrávání mohou být nejvýše tolik, kolik dovoluje váš balíček.",
   "Chosen (not used while the rule is off):": "Vybráno (nepoužívá se, dokud je pravidlo vypnuté):",

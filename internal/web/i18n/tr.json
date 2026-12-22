@@ -220,7 +220,7 @@
   "Choose an EmailZit that gave a relay login and serves all customers.": "Röle girişi vermiş ve tüm müşterilere hizmet veren bir EmailZit seçin.",
   "Choose an EmailZit that gave a relay login.": "Röle girişi vermiş bir EmailZit seçin.",
   "Choose an administrator name other than admin (3–60 letters, digits, . _ @ -).": "admin dışında bir yönetici adı seçin (3–60 harf, rakam, . _ @ -).",
-  "Choose another folder for the backups (not / or /home).": "Yedekler için başka bir klasör seçin (/ veya /home değil).",
+  "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).": "Yedekler için başka bir klasör seçin (/, /home, geçici klasörler veya HostZit'in kendi klasörleri olamaz).",
   "Choose one of your websites.": "Sitelerinizden birini seçin.",
   "Choose the extensions and php.ini values of your websites per PHP version (the PHP version itself is chosen per website). Empty fields keep the server's values; memory and upload size can be at most what your package allows.": "Sitelerinizin eklentilerini ve php.ini değerlerini PHP sürümüne göre seçin (PHP sürümünün kendisi site başına seçilir). Boş alanlar sunucunun değerlerini korur; bellek ve yükleme boyutu en fazla paketinizin izin verdiği kadar olabilir.",
   "Chosen (not used while the rule is off):": "Seçilenler (kural kapalıyken kullanılmaz):",

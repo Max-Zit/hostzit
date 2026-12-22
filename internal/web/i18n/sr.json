@@ -220,7 +220,7 @@
   "Choose an EmailZit that gave a relay login and serves all customers.": "Izaberite EmailZit koji je dao relej prijavu i služi svim korisnicima.",
   "Choose an EmailZit that gave a relay login.": "Izaberite EmailZit koji je dao relej prijavu.",
   "Choose an administrator name other than admin (3–60 letters, digits, . _ @ -).": "Izaberite ime administratora koje nije admin (3–60 slova, cifara, . _ @ -).",
-  "Choose another folder for the backups (not / or /home).": "Izaberite drugi folder za bekape (ne / ni /home).",
+  "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).": "Izaberite drugi folder za rezervne kopije (ne /, /home, privremene foldere ni foldere samog HostZit-a).",
   "Choose one of your websites.": "Izaberite jedan od svojih sajtova.",
   "Choose the extensions and php.ini values of your websites per PHP version (the PHP version itself is chosen per website). Empty fields keep the server's values; memory and upload size can be at most what your package allows.": "Izaberite ekstenzije i php.ini vrednosti svojih sajtova po PHP verziji (sama PHP verzija se bira po sajtu). Prazna polja zadržavaju vrednosti servera; memorija i veličina otpremanja mogu biti najviše onoliko koliko dozvoljava vaš paket.",
   "Chosen (not used while the rule is off):": "Izabrano (ne koristi se dok je pravilo isključeno):",

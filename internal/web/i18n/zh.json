@@ -220,7 +220,7 @@
   "Choose an EmailZit that gave a relay login and serves all customers.": "请选择已提供中继登录并服务所有客户的 EmailZit。",
   "Choose an EmailZit that gave a relay login.": "请选择已提供中继登录的 EmailZit。",
   "Choose an administrator name other than admin (3–60 letters, digits, . _ @ -).": "请选择 admin 以外的管理员名称（3–60 个字母、数字、. _ @ -）。",
-  "Choose another folder for the backups (not / or /home).": "请为备份选择其他文件夹（不能是 / 或 /home）。",
+  "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).": "请为备份选择其他文件夹（不能是 /、/home、临时文件夹或 HostZit 自己的文件夹）。",
   "Choose one of your websites.": "请选择您的一个网站。",
   "Choose the extensions and php.ini values of your websites per PHP version (the PHP version itself is chosen per website). Empty fields keep the server's values; memory and upload size can be at most what your package allows.": "按 PHP 版本选择网站的扩展和 php.ini 值（PHP 版本本身按网站选择）。空字段保留服务器的值；内存和上传大小最多为您的套餐允许的值。",
   "Chosen (not used while the rule is off):": "已选（规则关闭时不生效）：",

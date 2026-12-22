@@ -220,7 +220,7 @@
   "Choose an EmailZit that gave a relay login and serves all customers.": "Escolha um EmailZit que tenha dado um acesso ao relay e sirva todos os clientes.",
   "Choose an EmailZit that gave a relay login.": "Escolha um EmailZit que tenha dado um acesso ao relay.",
   "Choose an administrator name other than admin (3–60 letters, digits, . _ @ -).": "Escolha um nome de administrador diferente de admin (3–60 letras, dígitos, . _ @ -).",
-  "Choose another folder for the backups (not / or /home).": "Escolha outra pasta para as cópias (não / nem /home).",
+  "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).": "Escolha outra pasta para as cópias (não /, /home, pastas temporárias nem as pastas do próprio HostZit).",
   "Choose one of your websites.": "Escolha um dos seus sites.",
   "Choose the extensions and php.ini values of your websites per PHP version (the PHP version itself is chosen per website). Empty fields keep the server's values; memory and upload size can be at most what your package allows.": "Escolha as extensões e os valores php.ini dos seus sites por versão de PHP (a versão de PHP é escolhida por site). Campos vazios mantêm os valores do servidor; memória e tamanho de upload podem ser no máximo o que o seu pacote permite.",
   "Chosen (not used while the rule is off):": "Escolhidos (não usados enquanto a regra estiver desligada):",

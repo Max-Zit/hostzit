@@ -76,12 +76,12 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 	switch d.Type {
 	case "local":
 		if strings.Contains(d.Path, "..") {
-			return nil, userErr("choose another folder for the backups (not / or /home)")
+			return nil, userErr("choose another folder for the backups (not /, /home, folders the hosting accounts can write to or system folders)")
 		}
 		// cleaned first: "/./home" or "//home" must not pass as another folder
 		p := path.Clean("/" + d.Path)
-		if p == "/" || strings.HasPrefix(p, "/home") || p == "/var/lib/hostzit" || strings.HasPrefix(p, "/var/lib/hostzit/") || strings.HasPrefix(p, "/proc") || strings.HasPrefix(p, "/sys") {
-			return nil, userErr("choose another folder for the backups (not / or /home)")
+		if !LocalBackupDirOK(p) {
+			return nil, userErr("choose another folder for the backups (not /, /home, folders the hosting accounts can write to or system folders)")
 		}
 		repo = path.Join(p, resticSubdir)
 	case "sftp":
@@ -738,4 +738,27 @@ func init() {
 		h.ops["rbackup.restore.files"] = op{handle(h.rbackupRestoreFiles), false}
 		h.ops["rbackup.restore.db"] = op{handle(h.rbackupRestoreDB), false}
 	})
+}
+
+// notLocalBackup are folders (and everything below them) a local backup
+// folder may not be: the hosting accounts write there (homes, cages and
+// their private tmp below /var/lib/hostzit, the mail spool they reach as
+// /.spool, the world-writable temporary folders), or they are not real
+// storage. A backup repository there could be read or changed by a
+// customer, or vanish with the next restart.
+var notLocalBackup = []string{"/home", "/var/lib/hostzit", "/var/spool/hostzit", "/tmp", "/var/tmp", "/dev", "/run", "/proc", "/sys"}
+
+// LocalBackupDirOK checks a cleaned absolute local backup folder (the panel
+// checks the same before saving).
+func LocalBackupDirOK(p string) bool {
+	if p == "/" {
+		return false
+	}
+	for _, n := range notLocalBackup {
+		if p == n || strings.HasPrefix(p, n+"/") {
+			return false
+		}
+	}
+	// /home2, /homes …: other home folders by name
+	return !strings.HasPrefix(p, "/home")
 }
