@@ -204,10 +204,16 @@ func run() error {
 	if n, err := st.UserCount(ctx); err != nil {
 		return err
 	} else if n == 0 {
-		tok := auth.RandomToken(18)
+		// keep the token of an earlier start (the appliance shows it on its
+		// console and in /etc/issue; an update or restart before the setup
+		// must not make that text wrong)
 		p := filepath.Join(*dataDir, "setup-token.txt")
-		if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
-			return err
+		tok := readSetupToken(p)
+		if tok == "" {
+			tok = auth.RandomToken(18)
+			if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
+				return err
+			}
 		}
 		srv.SetSetupToken(tok)
 		srv.SetupTokenFile = p
@@ -412,4 +418,28 @@ func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string) e
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
+}
+
+// readSetupToken returns the setup token an earlier start wrote, or "" when
+// there is none or the file does not look like one (a regular file holding
+// the 24 base64url characters RandomToken(18) makes).
+func readSetupToken(p string) string {
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 64 {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(b))
+	if len(tok) != 24 {
+		return ""
+	}
+	for _, c := range tok {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return tok
 }
