@@ -149,8 +149,11 @@ func siteBody(b *strings.Builder, s Site, root, sock string) {
 	}
 	w("    client_max_body_size %dm;\n", s.UploadMB)
 	// Never follow a symlink to a file of another owner: one account cannot
-	// publish another account's files by linking to them.
-	w("    disable_symlinks if_not_owner from=$document_root;\n")
+	// publish another account's files by linking to them. Every part of the
+	// path is checked, the document root itself too (no from=): the account
+	// owns ~/sites/<domain> and could replace its public folder with a link
+	// to another account's folder or to /.
+	w("    disable_symlinks if_not_owner;\n")
 	w("    add_header X-Content-Type-Options nosniff always;\n    add_header Referrer-Policy strict-origin-when-cross-origin always;\n")
 	for _, r := range s.Redirects {
 		w("    location = %s {\n        return %d %s;\n    }\n", r.From, r.Code, r.To)

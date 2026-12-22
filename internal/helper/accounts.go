@@ -386,7 +386,7 @@ func (h *Helper) accountDelete(ctx context.Context, a accountRef) (any, error) {
 	units, _ := h.Sys.ReadDir(systemdDir)
 	for _, e := range units {
 		n := e.Name()
-		if strings.HasPrefix(n, "hz-php-"+a.Name+"-") || strings.HasPrefix(n, "hz-cron-"+a.Name+"-") || n == hosting.RedisUnitName(a.Name) || strings.HasPrefix(n, "hz-app-"+a.Name+"-") {
+		if strings.HasPrefix(n, "hz-php-"+a.Name+"-") || strings.HasPrefix(n, "hz-cron-"+a.Name+"-") || n == hosting.RedisUnitName(a.Name) || strings.HasPrefix(n, "hz-app-"+a.Name+"-") || isAppProxyUnit(n, a.Name) {
 			_ = h.systemctl(ctx, "disable", "--now", n)
 			_ = h.Sys.Remove(systemdDir + n)
 		}
@@ -402,6 +402,7 @@ func (h *Helper) accountDelete(ctx context.Context, a accountRef) (any, error) {
 		_ = h.Sys.Remove(f)
 	}
 	_ = h.Sys.RemoveAll(systemdDir + "user-" + strconv.Itoa(uid) + ".slice.d")
+	_ = h.Sys.RemoveAll(hosting.AppProxyDir + "/" + a.Name)
 	_ = h.systemctl(ctx, "daemon-reload")
 	if _, ok := h.lookupID(ctx, "passwd", a.Name); ok {
 		if _, err := h.Sys.Run(ctx, nil, "userdel", a.Name); err != nil {

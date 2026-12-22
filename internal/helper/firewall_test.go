@@ -9,7 +9,7 @@ import (
 )
 
 func TestFirewallConfOpenByDefault(t *testing.T) {
-	c := FirewallConf([]string{"198.51.100.0/24", "2001:db8::/32"}, nil)
+	c := FirewallConf([]string{"198.51.100.0/24", "2001:db8::/32"}, nil, nil)
 	for _, want := range []string{"policy accept;", "elements = { 198.51.100.0/24 }", "elements = { 2001:db8::/32 }", "ip saddr @blocked4 drop",
 		"tcp dport { 25, 465, 587 } counter reject"} {
 		if !strings.Contains(c, want) {
@@ -22,7 +22,7 @@ func TestFirewallConfOpenByDefault(t *testing.T) {
 }
 
 func TestFirewallConfInbound(t *testing.T) {
-	c := FirewallConf(nil, &Inbound{TCP: []int{22, 53, 80, 443, 8442, 8443}, UDP: []int{53, 443}})
+	c := FirewallConf(nil, &Inbound{TCP: []int{22, 53, 80, 443, 8442, 8443}, UDP: []int{53, 443}}, []int{8442, 8443})
 	in := c[strings.Index(c, "chain input"):strings.Index(c, "chain output")]
 	for _, want := range []string{"policy drop;", "iif lo accept", "ct state established,related accept", "meta l4proto { icmp, ipv6-icmp } accept",
 		"tcp dport { 22, 53, 80, 443, 8442, 8443 } accept", "udp dport { 53, 443 } accept", "udp dport { 68, 546 } accept"} {
@@ -85,5 +85,45 @@ func TestFirewallKeepsEmailZitPorts(t *testing.T) {
 	}
 	if got := joinPorts(r.(firewallResult).TCP); got != "22, 25, 53, 80, 443, 465, 587, 993, 995, 8442, 8443, 8444" {
 		t.Errorf("tcp %s", got)
+	}
+}
+
+// Hosting accounts cannot reach the panels through loopback (or the
+// server's own address), whether the inbound firewall is on or off; the
+// rule covers the whole account uid range, so new accounts need no rewrite.
+func TestFirewallPanelLoopback(t *testing.T) {
+	const rule = "meta skuid 1000001-1999999 oif lo tcp dport { 8442, 8443 } counter reject with tcp reset"
+	for name, c := range map[string]string{
+		"off":     FirewallConf(nil, nil, nil),
+		"inbound": FirewallConf(nil, &Inbound{TCP: []int{22}}, []int{8442, 8443}),
+	} {
+		out := c[strings.Index(c, "chain output"):]
+		if !strings.Contains(out, rule) {
+			t.Errorf("%s: missing %q in\n%s", name, rule, out)
+		}
+		// nothing in the input chain stops local connections of the panel itself
+		if strings.Contains(c[:strings.Index(c, "chain output")], "8442 } counter reject") {
+			t.Errorf("%s: panel rule in the input chain\n%s", name, c)
+		}
+	}
+	// other panel ports (Settings → Network) are what is refused
+	c := FirewallConf(nil, nil, []int{9442, 9443, 8443})
+	if !strings.Contains(c, "oif lo tcp dport { 9442, 9443, 8443 } counter reject") {
+		t.Errorf("custom ports:\n%s", c)
+	}
+
+	h, _, root, _ := newTest(t)
+	if _, err := h.firewall(context.Background(), firewallArgs{Panel: []int{9443, 9442, 9443}}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "etc", "hostzit", "firewall.nft"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "oif lo tcp dport { 9442, 9443 } counter reject") || !strings.Contains(string(b), "policy accept;") {
+		t.Errorf("written table:\n%s", b)
+	}
+	if _, err := h.firewall(context.Background(), firewallArgs{Panel: []int{70000}}); err == nil {
+		t.Error("invalid panel port accepted")
 	}
 }

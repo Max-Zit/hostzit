@@ -55,7 +55,9 @@ func (s *Server) panelPorts(ctx context.Context) []int {
 // firewallArgs is the helper's firewall request: the blocked addresses and
 // the inbound rule.
 func (s *Server) firewallArgs(ctx context.Context) map[string]any {
-	a := map[string]any{"blocked": s.blockedList(ctx)}
+	// the panel ports always: hosting accounts may not reach the panels on
+	// this server, whether the inbound rule is on or off
+	a := map[string]any{"blocked": s.blockedList(ctx), "panel": s.panelPorts(ctx)}
 	if in := s.inboundSettings(ctx); in.On {
 		a["inbound"] = true
 		a["tcp"] = append(s.panelPorts(ctx), in.TCP...)

@@ -13,7 +13,10 @@ import (
 // Node.js and Python applications of an account (see hosting.App).
 
 // applyApps installs missing runtimes, writes the units and starts what
-// changed; applications no longer listed are stopped and removed.
+// changed; applications no longer listed are stopped and removed. Each
+// application has three units: the application itself, and the socket nginx
+// connects to (AppProxySocket) with the service that forwards its
+// connections into the cage (AppProxyUnit).
 func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 	need := map[string]bool{}
 	for _, app := range a.Apps {
@@ -37,29 +40,45 @@ func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 			return userErr("the runtime could not be installed: " + tail(string(out), 300))
 		}
 	}
+	if len(a.Apps) > 0 && !h.Sys.Exists(hosting.AppProxyBin) {
+		return userErr(hosting.AppProxyBin + " is missing (package systemd)")
+	}
 	want := map[string]bool{}
 	var changed []string
-	for _, app := range a.Apps {
-		u := hosting.AppUnitName(a.Name, app.Name)
+	write := func(u, text string) error {
 		want[u] = true
+		old, _ := h.Sys.ReadFile(systemdDir + u)
+		if string(old) == text {
+			return nil
+		}
+		changed = append(changed, u)
+		return h.Sys.WriteFile(systemdDir+u, []byte(text), 0o644, 0, 0)
+	}
+	for _, app := range a.Apps {
 		text, err := hosting.AppUnit(a, app)
 		if err != nil {
 			return err
 		}
-		old, _ := h.Sys.ReadFile(systemdDir + u)
-		if string(old) != text {
-			if err := h.Sys.WriteFile(systemdDir+u, []byte(text), 0o644, 0, 0); err != nil {
+		sock, err := hosting.AppProxySocket(a, app, h.WebGroup)
+		if err != nil {
+			return err
+		}
+		proxy, err := hosting.AppProxyUnit(a, app)
+		if err != nil {
+			return err
+		}
+		pn := hosting.AppProxyName(a.Name, app.Name)
+		for _, f := range []struct{ u, text string }{{hosting.AppUnitName(a.Name, app.Name), text}, {pn + ".socket", sock}, {pn + ".service", proxy}} {
+			if err := write(f.u, f.text); err != nil {
 				return err
 			}
-			changed = append(changed, u)
 		}
 	}
-	prefix := "hz-app-" + a.Name + "-"
 	ents, _ := h.Sys.ReadDir(systemdDir)
 	reload := len(changed) > 0
 	for _, e := range ents {
 		n := e.Name()
-		if strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".service") && !want[n] {
+		if (isAppUnit(n, a.Name) || isAppProxyUnit(n, a.Name)) && !want[n] {
 			_ = h.systemctl(ctx, "disable", "--now", n)
 			_ = h.Sys.Remove(systemdDir + n)
 			reload = true
@@ -70,19 +89,44 @@ func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 			return err
 		}
 	}
-	for u := range want {
+	for _, app := range a.Apps {
+		u := hosting.AppUnitName(a.Name, app.Name)
+		pn := hosting.AppProxyName(a.Name, app.Name)
 		if a.Suspended {
-			_ = h.systemctl(ctx, "disable", "--now", u)
+			_ = h.systemctl(ctx, "disable", "--now", pn+".socket", pn+".service", u)
 			continue
 		}
-		_ = h.systemctl(ctx, "enable", u)
+		_ = h.systemctl(ctx, "enable", u, pn+".socket")
 		if slices.Contains(changed, u) {
 			_ = h.systemctl(ctx, "restart", u)
 		} else {
 			_ = h.systemctl(ctx, "start", u)
 		}
+		// a forwarder that failed too often (e.g. the application was
+		// broken) stops its socket: every save brings it back
+		_ = h.systemctl(ctx, "reset-failed", pn+".socket", pn+".service")
+		if slices.Contains(changed, pn+".socket") {
+			_ = h.systemctl(ctx, "restart", pn+".socket")
+		} else {
+			_ = h.systemctl(ctx, "start", pn+".socket")
+		}
+		if slices.Contains(changed, pn+".service") {
+			// a running forwarder picks up its new unit; an idle one
+			// starts with the next connection
+			_ = h.systemctl(ctx, "try-restart", pn+".service")
+		}
 	}
 	return nil
+}
+
+// isAppUnit tells an application unit of the account (hz-app-<account>-<app>.service).
+func isAppUnit(n, account string) bool {
+	return strings.HasPrefix(n, "hz-app-"+account+"-") && strings.HasSuffix(n, ".service")
+}
+
+// isAppProxyUnit tells a socket or forwarder unit of the account's applications.
+func isAppProxyUnit(n, account string) bool {
+	return strings.HasPrefix(n, "hz-appsock-"+account+"-") && (strings.HasSuffix(n, ".socket") || strings.HasSuffix(n, ".service"))
 }
 
 type appArgs struct {

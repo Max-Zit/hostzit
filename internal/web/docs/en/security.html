@@ -7,7 +7,9 @@
   <li><b>Own control group</b> (cgroups v2) with the CPU, memory, IO and process limits of the package for PHP, cron, SSH and tools.</li>
   <li><b>Private file system view</b>: PHP, cron jobs, SSH and SFTP see only the account's own home, a private /tmp and a read-only system; other homes, other processes, the panel's files and the web server configuration are not there.</li>
   <li><b>Disk quotas</b>, separate database users, PHP <code>open_basedir</code>, programs from PHP off unless the package allows them.</li>
-  <li>The web server never follows a link to a file of another owner.</li>
+  <li>The web server never follows a link to a file or folder of another owner, anywhere in the path (also when a website's own folder is replaced with a link to another account or to the system).</li>
+  <li>Applications (Node.js, Python) are reached by the web server only through a socket of the system in <code>/run/hostzit-apps</code>; a small forwarder running as the account inside its private view passes the connections on to the application. An account cannot point its website at another account's application.</li>
+  <li><b>The panels are closed to the accounts</b>: PHP, cron jobs, applications and SSH sessions of hosting accounts cannot connect to the admin panel or the customer panel (and their API) on this server, also not through 127.0.0.1 or the server's own address. The firewall rule holds whether incoming connections are limited or not; the panels on other servers stay reachable.</li>
   <li>An isolation test suite (account A tries to read, list, write, signal and connect to account B) runs on real servers.</li>
 </ul>
 
