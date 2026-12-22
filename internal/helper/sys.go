@@ -57,6 +57,7 @@ var writablePrefixes = []string{
 	"/etc/systemd/network/50-hostzit.network", "/etc/apt/sources.list.d/hostzit-php-sury.list",
 	"/etc/apt/apt.conf.d/52hostzit-auto-upgrades", "/etc/apt/apt.conf.d/53hostzit-php-restart",
 	"/etc/fail2ban/jail.d/hostzit.conf", "/etc/fail2ban/filter.d/hostzit-wordpress.conf",
+	"/run/hostzit-apps/", // hosting.AppProxyDir: only removed with an account (systemd creates it)
 }
 
 func allowedWrite(p string) bool {

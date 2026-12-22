@@ -440,7 +440,7 @@ func TestApps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "proxy_pass http://unix:/var/lib/hostzit/cages/"+s.Account+"/.sock/app-api.sock:;") || strings.Contains(out, "fastcgi_pass") {
+	if !strings.Contains(out, "proxy_pass http://unix:/run/hostzit-apps/"+s.Account+"/app-api.sock:;") || strings.Contains(out, "fastcgi_pass") {
 		t.Fatal(out)
 	}
 }
@@ -541,5 +541,77 @@ func TestOnCalendarsStarFields(t *testing.T) {
 	}
 	if got, err := OnCalendars("0 4 1 * 1"); err != nil || len(got) != 2 {
 		t.Fatalf("both restricted: %q %v", got, err)
+	}
+}
+
+// Every site, in every variant, checks symlinks along the whole path: with
+// from=$document_root nginx trusted the document root itself, which the
+// account owns and can replace with a link to another account or to /.
+func TestNginxSymlinksWholePath(t *testing.T) {
+	variants := map[string]func(*Site){
+		"plain":     func(*Site) {},
+		"tls":       func(s *Site) { s.TLS, s.ForceHTTPS = true, true },
+		"wordpress": func(s *Site) { s.WordPress, s.Cache, s.CacheMinutes = true, true, 30 },
+		"protected": func(s *Site) {
+			s.Protected = []Protected{{Path: "/admin", Users: []HTUser{{Name: "ana", Hash: "$2a$10$abcdefghijklmnopqrstuuJ3Wq0x8m2Qe3OQ9cRkDuB6m4bkLQ8Wq"}}}}
+		},
+		"app": func(s *Site) { s.App = "api"; s.TLS = true },
+	}
+	for name, f := range variants {
+		s := testSite()
+		f(&s)
+		out, err := NginxSite(s)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Contains(out, "from=") || strings.Count(out, "disable_symlinks if_not_owner;") < 1 {
+			t.Errorf("%s: disable_symlinks must check the whole path:\n%s", name, out)
+		}
+		if strings.Count(out, "disable_symlinks") != strings.Count(out, "disable_symlinks if_not_owner;") {
+			t.Errorf("%s: another disable_symlinks form:\n%s", name, out)
+		}
+	}
+}
+
+// nginx reaches an application only through a root-owned socket outside
+// the cage; the forwarder runs as the account inside its cage.
+func TestAppProxyUnits(t *testing.T) {
+	a := Account{Name: "shop", Number: 5, Limits: Limits{PHPWorkers: 4, PHPMemoryMB: 128, UploadMB: 32, Apps: 2},
+		Apps: []App{{Name: "api", Kind: "node", Root: "apps/api", Command: "node server.js"}}}
+	if got := AppSocketHost("shop", "api"); got != "/run/hostzit-apps/shop/app-api.sock" {
+		t.Fatal(got)
+	}
+	if strings.HasPrefix(AppSocketHost("shop", "api"), CageDir("shop")) {
+		t.Fatal("nginx socket inside the cage")
+	}
+	sock, err := AppProxySocket(a, a.Apps[0], "hostzit-web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ListenStream=/run/hostzit-apps/shop/app-api.sock", "SocketUser=root", "SocketGroup=hostzit-web", "SocketMode=0660",
+		"DirectoryMode=0711", "RemoveOnStop=yes", "WantedBy=sockets.target"} {
+		if !strings.Contains(sock, want) {
+			t.Errorf("socket: missing %q in\n%s", want, sock)
+		}
+	}
+	u, err := AppProxyUnit(a, a.Apps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"User=shop", "RootDirectory=/var/lib/hostzit/cages/shop", "Slice=hz-shop.slice",
+		"ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4096 /.sock/app-api.sock", "IPAddressDeny=any", "LimitNOFILE=65536"} {
+		if !strings.Contains(u, want) {
+			t.Errorf("forwarder: missing %q in\n%s", want, u)
+		}
+	}
+	if strings.Contains(u, "[Install]") || strings.Contains(u, "WantedBy=") {
+		t.Errorf("the forwarder starts only through its socket:\n%s", u)
+	}
+	// an application named "<x>-web" or similar never shares a unit name
+	if strings.HasPrefix(AppProxyName("shop", "api")+".service", "hz-app-shop-") {
+		t.Error("forwarder unit collides with the application units")
+	}
+	if _, err := AppProxySocket(a, App{Name: "Bad", Kind: "node", Root: "x", Command: "x"}, "hostzit-web"); err == nil {
+		t.Error("invalid application rendered")
 	}
 }

@@ -70,8 +70,75 @@ func AppUnitName(account, app string) string { return "hz-app-" + account + "-" 
 // AppSocket is the application's socket inside the cage.
 func AppSocket(app string) string { return "/.sock/app-" + app + ".sock" }
 
-// AppSocketHost is the socket's path on the host (nginx).
-func AppSocketHost(account, app string) string { return CageDir(account) + AppSocket(app) }
+// AppProxyDir holds the sockets nginx sends application traffic to: one
+// root-owned folder per account, outside every cage. nginx never connects
+// to a socket in a cage's /.sock: that folder belongs to the account, which
+// could replace its socket with a link to another account's socket and
+// have nginx proxy its visitors there (past the other site's IP rules,
+// protected folders, WAF and country rules).
+const AppProxyDir = "/run/hostzit-apps"
+
+// AppSocketHost is the socket nginx connects to for an application: a
+// systemd socket (root, group of the web server) whose connections are
+// handed to AppProxyUnit, which runs as the account inside its cage.
+func AppSocketHost(account, app string) string {
+	return AppProxyDir + "/" + account + "/app-" + app + ".sock"
+}
+
+// AppProxyName is the base name of the systemd socket and service that
+// carry nginx's connections into the cage ("hz-appsock-" never collides
+// with an application unit "hz-app-<account>-<app>").
+func AppProxyName(account, app string) string { return "hz-appsock-" + account + "-" + app }
+
+// AppProxyBin forwards connections (part of Debian's systemd package).
+const AppProxyBin = "/usr/lib/systemd/systemd-socket-proxyd"
+
+// AppProxySocket renders the socket unit nginx connects to. systemd (root)
+// creates it with its folders, so nothing of the account is on that path.
+func AppProxySocket(a Account, app App, webGroup string) (string, error) {
+	if err := a.Validate(); err != nil {
+		return "", err
+	}
+	if err := app.Validate(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`# HostZit (generated, do not edit)
+[Unit]
+Description=Web server socket of application %[2]s of hosting account %[1]s
+
+[Socket]
+ListenStream=%[3]s
+SocketUser=root
+SocketGroup=%[4]s
+SocketMode=0660
+DirectoryMode=0711
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+`, a.Name, app.Name, AppSocketHost(a.Name, app.Name), webGroup), nil
+}
+
+// AppProxyUnit renders the service started by AppProxySocket: it runs as
+// the account in its cage and forwards each connection to the
+// application's own socket. The path is resolved inside the cage, so a
+// link to another account's socket leads nowhere.
+func AppProxyUnit(a Account, app App) (string, error) {
+	if err := a.Validate(); err != nil {
+		return "", err
+	}
+	if err := app.Validate(); err != nil {
+		return "", err
+	}
+	// systemd adds Requires= and After= on the socket of the same name;
+	// only Unix sockets are used, no network at all
+	extra := "LimitNOFILE=65536\nIPAddressDeny=any\n"
+	exec := AppProxyBin + " --connections-max=4096 " + AppSocket(app.Name)
+	u := cagedService(a, "Web server connections of application "+app.Name+" of hosting account "+a.Name, "simple", exec, extra)
+	// started by its socket only, never at boot by itself
+	u, _, _ = strings.Cut(u, "[Install]\n")
+	return strings.TrimRight(u, "\n") + "\n", nil
+}
 
 // systemdQuote quotes one word of an ExecStart= line, where systemd expands
 // $VAR and %-specifiers.
@@ -86,8 +153,9 @@ func envQuote(s string) string {
 }
 
 // AppUnit renders the application's unit. The command runs through
-// /bin/sh in the folder of the application; the socket is opened for nginx
-// once it exists (the .sock folder keeps other accounts out).
+// /bin/sh in the folder of the application; the unit counts as started once
+// the socket exists. Only the account itself (AppProxyUnit) connects to it:
+// nginx goes through AppSocketHost.
 func AppUnit(a Account, app App) (string, error) {
 	if err := a.Validate(); err != nil {
 		return "", err

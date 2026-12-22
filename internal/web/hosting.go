@@ -538,6 +538,8 @@ func (s *Server) Run(ctx context.Context) {
 				}
 			}
 		}
+		// after an update that changed generated files: every account and site once
+		s.upgradeConfigs(ctx)
 	}()
 	time.AfterFunc(time.Minute, func() { s.collectUsage(ctx) })
 	time.AfterFunc(2*time.Minute, func() { _, _ = s.refreshMailCheck(ctx) })
