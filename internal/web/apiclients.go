@@ -122,6 +122,16 @@ type apiClientLimiter struct {
 	mu    sync.Mutex
 	fails map[string][]time.Time
 	now   func() time.Time // nil = time.Now (tests set it)
+	// max failures a minute (0 = apiClientFailLimit); the exchange of
+	// CONNECT codes uses a limiter of its own with a lower one
+	max int
+}
+
+func (l *apiClientLimiter) limit() int {
+	if l.max > 0 {
+		return l.max
+	}
+	return apiClientFailLimit
 }
 
 func (l *apiClientLimiter) clock() time.Time {
@@ -149,10 +159,11 @@ func (l *apiClientLimiter) wait(ip string) time.Duration {
 	defer l.mu.Unlock()
 	now := l.clock()
 	list := l.prune(ip, now)
-	if len(list) < apiClientFailLimit {
+	n := l.limit()
+	if len(list) < n {
 		return 0
 	}
-	return list[len(list)-apiClientFailLimit].Add(time.Minute).Sub(now)
+	return list[len(list)-n].Add(time.Minute).Sub(now)
 }
 
 // fail notes a wrong token of ip.

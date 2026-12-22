@@ -98,6 +98,7 @@ code { background: var(--panel-2); border: 1px solid var(--line); padding: 1px 6
 code.wrap, pre { overflow-wrap: anywhere; word-break: break-all; }
 pre { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px 14px; white-space: pre-wrap; margin: 0 0 12px; }
 pre.token { font-size: 14px; font-weight: 600; color: var(--accent); }
+.connect-host { font-size: 1.6rem; margin: .2rem 0 .8rem; word-break: break-all; }
 
 /* ---- panels & stats */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; margin-bottom: 20px; box-shadow: var(--shadow); }

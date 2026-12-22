@@ -1,0 +1,35 @@
+{{if .User}}{{template "app" .}}{{else}}{{template "guest" .}}{{end}}
+{{define "content"}}{{$d := .Data}}
+<h1>{{.T "Connect FullZit"}}</h1>
+{{if $d.Cancelled}}
+<section class="panel">
+  <p>{{.T "The connection was not allowed. You can close this page."}}</p>
+  <p><a href="/">{{.T "Back to the overview"}}</a></p>
+</section>
+{{else}}{{with $d.Req}}
+<section class="panel">
+  {{if $d.Known}}
+  <p class="muted">{{$.T "This FullZit asks for access to this server:"}}</p>
+  <p class="connect-host mono"><b>{{.Origin}}</b></p>
+  {{with $d.Current}}<p class="small muted">{{if .ActionTokenID}}{{$.T "It is connected now with the rights read and carry out actions. Allowing again replaces its tokens with the rights ticked below."}}{{else}}{{$.T "It is connected now with the right read. Allowing again replaces its tokens with the rights ticked below."}}{{end}}</p>{{end}}
+  {{else}}
+  <p><b>{{$.T "A FullZit this server does not know asks for access."}}</b></p>
+  <p class="small muted">{{$.T "Anybody can send you a link to this page. Allow it only if you started the connection yourself in your FullZit; to confirm, type the address of that FullZit below."}}</p>
+  {{end}}
+  {{with .Name}}<p class="small muted">{{$.T "Name sent by the requester (proves nothing): %s" .}}</p>{{end}}
+  <form method="post" action="/connect" class="stack mt">
+    <input type="hidden" name="req" value="{{$d.ID}}">
+    {{if not $d.Known}}<label>{{$.T "Address of FullZit"}}<input name="fullzit" value="{{$d.Typed}}" class="mono" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="fullzit.example.com"><small>{{$.T "Type the address of your FullZit yourself (https:// may be left out). It must be the FullZit you started from."}}</small></label>{{end}}
+    <fieldset class="stack"><legend>{{$.T "Rights"}}</legend>
+      <label class="check"><input type="checkbox" checked disabled><span>{{$.T "Read: customers, packages, websites, certificates, server status and events. No passwords or other secrets."}}</span></label>
+      {{if .Act}}<label class="check"><input type="checkbox" name="actions" {{if $d.Actions}}checked{{end}}><span>{{$.T "Carry out actions: suspend and unsuspend customers. Nothing else."}}</span></label>{{end}}
+    </fieldset>
+    <p class="small muted">{{$.T "FullZit gets two API tokens of your account at most (Account → API tokens), valid for %d days and only from the address of the FullZit server that collects them. They end when your account is disabled, deleted or no longer an administrator." $d.Days}}</p>
+    <p class="small muted">{{$.T "If the admin panel may be reached only from some addresses (Settings → Network and access), FullZit's server must be on that list."}}</p>
+    {{if $.User.TOTPEnabled}}<label>{{$.T "Code from the app"}}<input name="stepup_code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{$.T "Allowing FullZit needs a current code from your authenticator app."}}</small></label>
+    {{else}}<label>{{$.T "Current password"}}<input type="password" name="stepup_password" autocomplete="current-password"><small>{{$.T "Allowing FullZit needs your password."}}</small></label>{{end}}
+    <div class="row"><button class="primary" name="do" value="allow">{{template "icon" "check"}}{{$.T "Allow"}}</button><button class="secondary" name="do" value="cancel" formnovalidate>{{$.T "Cancel"}}</button></div>
+  </form>
+</section>
+{{end}}{{end}}
+{{end}}

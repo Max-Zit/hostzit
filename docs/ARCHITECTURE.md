@@ -246,6 +246,19 @@ with EmailZit (section 11).
   addresses only) in `/server/status`, `/zit/info` with a token and on every
   site; `GET /events?after=&limit=` (scope `read`): cert.renew_failed,
   malware.found, service.down, kept 30 days / 10 000 rows, no paths.
+- CONNECT v1 (API 1.3, 0.14.0; contract in FullZit docs/api-requests/connect-v1.md):
+  one-click connection of FullZit. `GET /api/v1/connect` → `{"version":1}`;
+  page `/connect` on the admin panel only (strict request check before showing
+  and at Allow, request kept server-side, typed address for an unknown FullZit,
+  TOTP or password at Allow, own `form-action`, re-open page with `b=1` for the
+  strict session cookie); code 32 bytes hashed, 2 min, once, PKCE S256;
+  `POST /api/v1/connect/token` → read token (`read`) + optional action token
+  (`customers:suspend`: only suspend/unsuspend), ordinary tokens of the approver,
+  limited to the exchange address, 365 days (90 for accounts that can use the
+  company sign-in), dead when the approver is no longer an admin; renewal keeps
+  the token records; `DELETE /api/v1/connect` with the read token or End in
+  Settings → FullZit connections revokes both. Wrong codes: own limit 10/min per
+  address, never the sign-in block. Tables `connect_codes`, `connect_links`.
 
 ## 10. Version order (proposal)
 

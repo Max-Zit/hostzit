@@ -28,7 +28,7 @@ func TestAPIServerObject(t *testing.T) {
 		t.Fatal("status", st["server"])
 	}
 	_, info, _ := e.apiCall(tok, "GET", "/api/v1/zit/info", nil)
-	if toJSON(info["server"]) != want || info["api_version"] != "1.2" || !strings.Contains(info["_body"].(string), `"events"`) {
+	if toJSON(info["server"]) != want || info["api_version"] != "1.3" || !strings.Contains(info["_body"].(string), `"events"`) {
 		t.Fatal("info", info["_body"])
 	}
 	if _, plain, _ := e.apiCall("", "GET", "/api/v1/zit/info", nil); plain["server"] != nil {

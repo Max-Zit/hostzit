@@ -65,8 +65,10 @@ func (s *Server) apiHandler() http.Handler {
 	need("customers:read", "GET /api/v1/customers/{id}", s.apiCustomer)
 	need("customers:write", "PATCH /api/v1/customers/{id}", s.apiCustomerPatch)
 	need("customers:write", "PUT /api/v1/customers/{id}/package", s.apiCustomerPackage)
-	need("customers:write", "POST /api/v1/customers/{id}/suspend", s.apiCustomerStatus(store.StatusSuspended))
-	need("customers:write", "POST /api/v1/customers/{id}/unsuspend", s.apiCustomerStatus(store.StatusActive))
+	// suspend and unsuspend: customers:write, or the narrow customers:suspend
+	// of a FullZit action token (nothing else accepts it)
+	mux.Handle("POST /api/v1/customers/{id}/suspend", s.apiAuth("customers:write", s.apiCustomerStatus(store.StatusSuspended), store.ScopeSuspend))
+	mux.Handle("POST /api/v1/customers/{id}/unsuspend", s.apiAuth("customers:write", s.apiCustomerStatus(store.StatusActive), store.ScopeSuspend))
 	need("customers:write", "POST /api/v1/customers/{id}/terminate", s.apiCustomerStatus(store.StatusTerminated))
 	need("usage:read", "GET /api/v1/customers/{id}/usage", s.apiUsage)
 	need("sso:create", "POST /api/v1/customers/{id}/sso", s.apiSSO)
@@ -78,14 +80,19 @@ func (s *Server) apiHandler() http.Handler {
 	for _, f := range apiExtra {
 		f(s, need)
 	}
+	// CONNECT v1 (FullZit): offer, code exchange and end
+	mux.HandleFunc("GET /api/v1/connect", s.apiConnectOffer)
+	mux.HandleFunc("POST /api/v1/connect/token", s.apiConnectToken)
+	mux.HandleFunc("DELETE /api/v1/connect", s.apiConnectEnd)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, "not_found", "unknown API path")
 	})
 	return mux
 }
 
-// apiAuth checks the token, its scope, its address list and the user.
-func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
+// apiAuth checks the token, its scope (or one of also), its address list
+// and the user.
+func (s *Server) apiAuth(scope string, next http.HandlerFunc, also ...string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok {
@@ -107,7 +114,11 @@ func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
 		// scope: dns:mail also writes (PUT/DELETE), and a token outlives
 		// its owner's demotion to viewer.
 		writes := r.Method != http.MethodGet && r.Method != http.MethodHead || strings.HasSuffix(scope, ":write") || scope == "sso:create"
-		if !u.IsStaff() || !tokenMay(t, scope, writes) || writes && !u.CanWrite() {
+		may := tokenMay(t, scope, writes)
+		for _, sc := range also {
+			may = may || t.HasScope(sc)
+		}
+		if !u.IsStaff() || !may || writes && !u.CanWrite() {
 			apiError(w, http.StatusForbidden, "forbidden", "this token may not "+scope)
 			return
 		}
@@ -155,10 +166,15 @@ func (s *Server) apiTokenUser(w http.ResponseWriter, r *http.Request, tok string
 		if errors.Is(err, store.ErrTokenExpired) {
 			code, msg = "expired_token", "the API token has expired"
 		}
-		if trusted {
+		switch {
+		case errors.Is(err, store.ErrTokenOwner):
+			// a real token of a FullZit connection whose approver is no
+			// longer an administrator: not a guess, not counted
+			s.log.Warn("FullZit connection token of a former administrator", "ip", ip)
+		case trusted:
 			s.apiClientLimit.fail(ip)
 			s.log.Warn("wrong API token from a trusted API client", "ip", ip, "error", code)
-		} else {
+		default:
 			s.guard.fail(ctx, ip, "", "API token")
 		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="HostZit", error="`+code+`"`)
@@ -289,11 +305,11 @@ func readJSON(r *http.Request, v any) error {
 
 // apiVersion is the version of the API under /api/v1: it grows by
 // additions only (new calls, fields and scopes), listed in apiFeatures.
-const apiVersion = "1.2"
+const apiVersion = "1.3"
 
 // apiFeatures are the optional parts of the API this version has; other
 // products use only what is listed here.
-var apiFeatures = []string{"read_scope", "instance_id", "status_summary", "sites", "certificates", "trusted_api_clients", "token_step_up", "server", "events"}
+var apiFeatures = []string{"read_scope", "instance_id", "status_summary", "sites", "certificates", "trusted_api_clients", "token_step_up", "server", "events", "connect", "suspend_scope"}
 
 func (s *Server) apiInfoFields(r *http.Request) map[string]any {
 	return map[string]any{"product": "hostzit", "version": s.Version, "panel_url": s.hostingSettings(r.Context()).PanelURL,
@@ -1005,6 +1021,7 @@ func (s *Server) handleAPITokenDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "api.token.delete", "user:"+u.Username, "API token #%d %q revoked", id, name)
+	_ = s.store.DropEmptyConnectLinks(r.Context())
 	s.linkTokenRevoked(r.Context(), id)
 	s.redirect(w, r, "/account#api", "API token revoked.")
 }
