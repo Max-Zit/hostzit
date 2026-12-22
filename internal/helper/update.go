@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -100,6 +101,7 @@ func (h *Helper) updateInstall(ctx context.Context, a updateArgs) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database backup: %v %s", err, tail(out, 200))
 	}
+	pruneDBDumps(UpdateCache, keepDBDumps)
 	// dpkg runs in a unit of its own: the package restarts the helper and the
 	// panel, which must not stop the installation itself
 	unit := "hostzit-update-" + strings.ReplaceAll(m.Version, ".", "-")
@@ -155,4 +157,39 @@ func (h *Helper) updateState(ctx context.Context, _ struct{}) (any, error) {
 	out, err := h.Sys.Run(ctx, nil, "dpkg-query", "-W", "-f=${Status}", "hostzit")
 	st := strings.TrimSpace(string(out))
 	return map[string]bool{"unfinished": err == nil && st != "" && st != "install ok installed"}, nil
+}
+
+// keepDBDumps: the panel database dumps made before updates that stay in
+// UpdateCache (the newest, for going back after a failed update).
+const keepDBDumps = 2
+
+// pruneDBDumps deletes all but the newest keep hostzit-db-before-*.sql in
+// dir (they were never deleted: one full panel database per update).
+func pruneDBDumps(dir string, keep int) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type dump struct {
+		name string
+		mod  time.Time
+	}
+	var dumps []dump
+	for _, e := range ents {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), "hostzit-db-before-") || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			dumps = append(dumps, dump{e.Name(), fi.ModTime()})
+		}
+	}
+	sort.Slice(dumps, func(i, j int) bool {
+		if !dumps[i].mod.Equal(dumps[j].mod) {
+			return dumps[i].mod.After(dumps[j].mod)
+		}
+		return dumps[i].name > dumps[j].name
+	})
+	for i := keep; i < len(dumps); i++ {
+		_ = os.Remove(filepath.Join(dir, dumps[i].name))
+	}
 }

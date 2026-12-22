@@ -20,6 +20,8 @@ import (
 type fakeRun struct {
 	mu    sync.Mutex
 	calls []string
+	// argv: the command lines alone (calls add the SQL given to mariadb)
+	argv  []string
 	stdin []string
 	// fail makes a command fail when its line contains the key
 	fail map[string]bool
@@ -33,6 +35,11 @@ func (f *fakeRun) run(_ context.Context, stdin []byte, name string, args ...stri
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	line := name + " " + strings.Join(args, " ")
+	f.argv = append(f.argv, line)
+	if name == "mariadb" && len(stdin) > 0 {
+		// root's SQL comes over stdin (never in the arguments): matched like a line
+		line += " " + strings.TrimSpace(string(stdin))
+	}
 	f.calls = append(f.calls, line)
 	f.stdin = append(f.stdin, string(stdin))
 	for k := range f.fail {
@@ -291,6 +298,12 @@ func TestDBSQL(t *testing.T) {
 	last := fr.calls[len(fr.calls)-1]
 	if strings.Contains(last, "DROP USER root") || !strings.Contains(last, "IDENTIFIED BY PASSWORD '*") || !strings.Contains(last, "ON `shop\\_wp`.*") {
 		t.Fatal(last)
+	}
+	// the SQL (with the password hash) is never in the command line
+	for _, a := range fr.argv {
+		if strings.HasPrefix(a, "mariadb ") && (strings.Contains(a, " -e") || strings.Contains(a, "PASSWORD") || strings.Contains(a, "GRANT")) {
+			t.Fatalf("SQL in the arguments: %q", a)
+		}
 	}
 	if NativeHash("password") != "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19" {
 		t.Fatal(NativeHash("password"))
