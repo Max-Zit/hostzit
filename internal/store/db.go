@@ -93,16 +93,28 @@ func migrateTx(ctx context.Context, tx pgx.Tx, upTo int) error {
 	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
-	var cur int
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(version),0) FROM schema_migrations`).Scan(&cur); err != nil {
+	// every embedded version that is not recorded yet, in order: a
+	// database can miss one below its newest (a migration added on another
+	// branch, or a build that skipped a number), and "above the newest
+	// only" would never apply it
+	rows, err := tx.Query(ctx, `SELECT version FROM schema_migrations`)
+	if err != nil {
 		return err
+	}
+	applied, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return err
+	}
+	done := make(map[int]bool, len(applied))
+	for _, v := range applied {
+		done[v] = true
 	}
 	list, err := migrationFiles()
 	if err != nil {
 		return err
 	}
 	for _, m := range list {
-		if m.version <= cur || (upTo > 0 && m.version > upTo) {
+		if done[m.version] || (upTo > 0 && m.version > upTo) {
 			continue
 		}
 		sqlText, err := migrations.ReadFile(m.path)
