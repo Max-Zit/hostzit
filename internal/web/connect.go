@@ -49,19 +49,26 @@ import (
 //     once and is bound to the redirect URI, the S256 challenge, the rights
 //     and the approver; a second use within its 2 minutes revokes what the
 //     first one made; nothing changes before the exchange;
-//   - wrong codes are limited per address and never feed the sign-in block;
-//     codes, verifiers and tokens are never logged.
+//   - the tokens are made in one transaction under a lock on the origin;
+//   - wrong codes are limited per source (IPv4 address, IPv6 /64), never
+//     feed the sign-in block and write at most one audit entry per source
+//     a minute; codes, verifiers and tokens are never logged.
 
 const (
 	connectPath = "/connect/callback"
-	// connectFailLimit wrong exchanges a minute are allowed per address.
+	// connectFailLimit wrong exchanges a minute are allowed per source (an
+	// IPv4 address or an IPv6 /64).
 	connectFailLimit = 10
+	// connectSources bounds the sources the exchange keeps in memory;
+	// beyond it, new sources share one entry (connectOverflow).
+	connectSources  = 1024
+	connectOverflow = "other addresses"
 	// connectNameMax is how much of the name FullZit sends is shown.
 	connectNameMax = 60
 	// connectPendingLife is how long an open page may be allowed.
 	connectPendingLife = 15 * time.Minute
 	// connectDays is the lifetime of the tokens; connectDaysSSO that when
-	// the approver can sign in through the company sign-in.
+	// the approver's session was made by the company sign-in.
 	connectDays    = 365
 	connectDaysSSO = 90
 )
@@ -71,6 +78,9 @@ var errConnectRequest = errors.New("This connection request is incomplete or not
 
 //lint:ignore ST1005 a message for the page, translated as written
 var errConnectRedirect = errors.New("The return address of this connection request is not valid: it must be an https address ending in /connect/callback, without a user name, query or fragment.")
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errConnectIPv6 = errors.New("The return address of this connection request is an IPv6 address, which this page cannot answer. Open FullZit by a host name and start the connection again.")
 
 //lint:ignore ST1005 a message for the page, translated as written
 var errConnectChallenge = errors.New("This connection request has no valid code challenge.")
@@ -108,6 +118,9 @@ var (
 	hostnameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	b64urlRE   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	verifierRE = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+	// stateRE: FullZit's state goes back in the redirect URI unchanged, so
+	// only unreserved URL characters (base64url and . ~) are taken
+	stateRE = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,200}$`)
 )
 
 // originOf checks the host and port of an https URL and returns its origin
@@ -161,6 +174,11 @@ func parseRedirectURI(raw string) (*url.URL, string, string, error) {
 	origin, host, ok := originOf(u)
 	if !ok {
 		return nil, "", "", errConnectRedirect
+	}
+	if strings.HasPrefix(host, "[") {
+		// a Content-Security-Policy source cannot name an IPv6 address, so
+		// form-action could not let the answer reach it
+		return nil, "", "", errConnectIPv6
 	}
 	return u, origin, host, nil
 }
@@ -222,7 +240,7 @@ func parseConnectReq(rawQuery string) (*connectReq, error) {
 	}
 	q := &connectReq{Name: cleanConnectName(v.Get("name")), RedirectURI: v.Get("redirect_uri"), State: v.Get("state"), Challenge: v.Get("code_challenge"), Access: v.Get("access")}
 	if v.Get("client") != "fullzit" || v.Get("v") != "1" || q.Access != "read" && q.Access != "read_act" || v.Has("b") && v.Get("b") != "1" ||
-		len(q.State) < 32 || len(q.State) > 200 || hasControl(q.State) {
+		!stateRE.MatchString(q.State) {
 		return nil, errConnectRequest
 	}
 	u, origin, host, err := parseRedirectURI(q.RedirectURI)
@@ -359,10 +377,11 @@ func (s *Server) showConnect(w http.ResponseWriter, r *http.Request, status int,
 }
 
 // connectLifetime is the lifetime of the tokens an administrator approves:
-// 365 days, 90 when the account can sign in through the company sign-in
-// (an SSO account: the provider may disable it without HostZit knowing).
-func (s *Server) connectLifetime(ctx context.Context, u *store.User) int {
-	if u.Email != "" && s.oidcSettings(ctx).enabled() {
+// 365 days, 90 when the approver's current session was made by the
+// company sign-in (an SSO account: the provider may disable it without
+// HostZit knowing).
+func connectLifetime(r *http.Request) int {
+	if x := sessionFrom(r); x != nil && x.Company {
 		return connectDaysSSO
 	}
 	return connectDays
@@ -388,7 +407,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	s.requireUser(s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		u := userFrom(r)
 		cur := s.connectLink(r.Context(), q.Origin)
-		d := &connectData{Req: q, ID: s.connectPending.put(r.URL.RawQuery, u.ID, s.now()), Known: cur != nil, Current: cur, Actions: q.Act(), Days: s.connectLifetime(r.Context(), u)}
+		d := &connectData{Req: q, ID: s.connectPending.put(r.URL.RawQuery, u.ID, s.now()), Known: cur != nil, Current: cur, Actions: q.Act(), Days: connectLifetime(r)}
 		known := "unknown"
 		if d.Known {
 			known = "known"
@@ -435,7 +454,7 @@ func (s *Server) handleConnectPost(w http.ResponseWriter, r *http.Request) {
 	}
 	cur := s.connectLink(ctx, q.Origin)
 	d := &connectData{Req: q, ID: id, Known: cur != nil, Current: cur, Typed: strings.TrimSpace(r.PostFormValue("fullzit")),
-		Actions: q.Act() && r.PostFormValue("actions") != "", Days: s.connectLifetime(ctx, u)}
+		Actions: q.Act() && r.PostFormValue("actions") != "", Days: connectLifetime(r)}
 	typedOK := false
 	if !d.Known {
 		o, ok := normalizeOrigin(d.Typed)
@@ -494,24 +513,35 @@ func (s *Server) apiConnectOffer(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiConnectToken exchanges a code for the tokens. Every failure gets the
-// same answer; wrong codes are counted per address by a limiter of their
-// own and never toward the sign-in block of the address. The tokens are
-// limited to the address of the exchange: HostZit takes it from the TCP
-// connection and honours no forwarding headers, so it is never the address
-// of a proxy in front of the panel.
+// same answer; wrong codes are counted per source (an IPv4 address or an
+// IPv6 /64) by a limiter of their own and never toward the sign-in block
+// of the address. The tokens are limited to the address of the exchange:
+// HostZit takes it from the TCP connection and honours no forwarding
+// headers, so behind a reverse proxy they would be limited to the proxy
+// (not supported for CONNECT).
 func (s *Server) apiConnectToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ip := clientIP(r)
-	if wait := s.connectLimit.wait(ip); wait > 0 {
+	src := connectSource(ip)
+	wait, flush := s.connectGuard.wait(src)
+	s.connectFlush(r, flush)
+	if wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong codes from this address")
 		return
 	}
 	origin := "-"
 	refuse := func(why string) {
-		s.connectLimit.fail(ip)
-		s.log.Warn("CONNECT exchange refused", "ip", ip, "why", why)
-		s.auditAs(r, "FullZit connect", "connect.refused", "connect", "FullZit exchange from %s refused (%s), origin %s", ip, why, origin)
+		hidden, write, flush := s.connectGuard.fail(src, why)
+		s.connectFlush(r, flush)
+		if write {
+			more := ""
+			if hidden > 0 {
+				more = fmt.Sprintf("; %d more from %s refused before without an entry", hidden, src)
+			}
+			s.log.Warn("CONNECT exchange refused", "ip", ip, "why", why, "unlisted_before", hidden)
+			s.auditAs(r, "FullZit connect", "connect.refused", "connect", "FullZit exchange from %s refused (%s), origin %s%s", ip, why, origin, more)
+		}
 		apiError(w, http.StatusBadRequest, "invalid_grant", "the code is not valid")
 	}
 	var in struct {
@@ -555,26 +585,25 @@ func (s *Server) apiConnectToken(w http.ResponseWriter, r *http.Request) {
 		refuse("the approver is no longer an active administrator")
 		return
 	}
-	old := s.connectLink(ctx, q.Origin)
-	readTok, actTok, l, err := s.connectTokens(ctx, u, old, c, q, ip)
-	if err != nil {
-		s.log.Error("CONNECT tokens", "err", err)
-		apiError(w, http.StatusInternalServerError, "internal", "internal error")
-		return
-	}
-	if reused, err := s.store.ConnectCodeMade(ctx, in.Code, *l.ReadTokenID, l.ActionTokenID); err != nil || reused {
-		// the code came a second time while this exchange ran
-		_, _ = s.store.DeleteConnectLink(ctx, l.ID)
-		s.auditAs(r, "FullZit connect", "connect.end", "connect:"+q.Host, "a connect code was used a second time: the connection of %s ended", q.Origin)
+	// one transaction: read the connection, make or renew its tokens, save
+	// it and note the tokens on the code; any failure changes nothing
+	res, err := s.store.IssueConnectTokens(ctx, store.ConnectIssue{Code: in.Code, UserID: u.ID, ApprovedBy: u.Username, Origin: q.Origin, RedirectURI: q.RedirectURI,
+		Name: c.Name, CallerIP: ip, ReadName: connectTokenName(q.Host, ""), ActionName: connectTokenName(q.Host, " actions"), Action: c.Access == "read_act", ValidDays: c.ValidDays})
+	switch {
+	case errors.Is(err, store.ErrCodeReused):
+		// the code came a second time while this exchange ran: nothing was
+		// made, the old tokens stay as they were
 		refuse("code used twice")
 		return
-	}
-	rt, err := s.store.APIToken(ctx, *l.ReadTokenID)
-	if err != nil {
+	case errors.Is(err, store.ErrNotFound):
+		refuse("code expired during the exchange")
+		return
+	case err != nil:
 		s.log.Error("CONNECT tokens", "err", err)
 		apiError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
+	l := res.Link
 	id, err := s.store.InstanceID(ctx)
 	if err != nil {
 		s.log.Error("instance id", "err", err)
@@ -582,12 +611,12 @@ func (s *Server) apiConnectToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	again := "new connection"
-	if old != nil {
+	if res.Renewed {
 		again = "renewed, same token records"
 	}
 	s.auditAs(r, u.Username+" (FullZit connect)", "connect.exchange", "connect:"+q.Host, "FullZit %s connected (%s): %s, tokens #%s limited to %s, until %s",
-		q.Origin, again, rightsText(c.Access), tokenIDs(l), ip, expiryText(rt.ExpiresAt))
-	if old == nil {
+		q.Origin, again, rightsText(c.Access), tokenIDs(l), ip, expiryText(res.ExpiresAt))
+	if !res.Renewed {
 		s.jobs.Add(1)
 		go func() {
 			defer s.jobs.Done()
@@ -595,11 +624,11 @@ func (s *Server) apiConnectToken(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	var action any
-	if actTok != "" {
-		action = actTok
+	if res.ActionToken != "" {
+		action = res.ActionToken
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"product": "hostzit", "instance_id": id, "read_token": readTok, "action_token": action,
-		"expires_at": utcPtr(rt.ExpiresAt), "service": nil})
+	writeJSON(w, http.StatusOK, map[string]any{"product": "hostzit", "instance_id": id, "read_token": res.ReadToken, "action_token": action,
+		"expires_at": utcPtr(res.ExpiresAt), "service": nil})
 }
 
 func tokenIDs(l *store.ConnectLink) string {
@@ -620,63 +649,162 @@ func parseConnectRedirect(raw string) (*connectReq, error) {
 	return &connectReq{RedirectURI: raw, Origin: origin, Host: host, target: u}, nil
 }
 
-// connectTokens makes the tokens of a connection, or renews those of the
-// same FullZit: the same token records get a new secret, owner, lifetime
-// and scopes, so what hangs on a token id (stored idempotency answers)
-// stays with it, and the old secrets end now. An action token that is no
-// longer wanted is revoked.
-func (s *Server) connectTokens(ctx context.Context, u *store.User, old *store.ConnectLink, c *store.ConnectCode, q *connectReq, ip string) (readTok, actTok string, l *store.ConnectLink, err error) {
-	allowed := []string{ip}
-	var made []int64 // new records, revoked again on failure
-	defer func() {
-		if err != nil {
-			for _, id := range made {
-				_ = s.store.DeleteAPITokenByID(ctx, id)
-			}
-		}
-	}()
-	issue := func(oldID *int64, name string, scope string) (int64, string, error) {
-		id, tok := int64(0), ""
-		var err error
-		if oldID != nil {
-			id = *oldID
-			tok, err = s.store.RenewAPIToken(ctx, id, u.ID, name, c.ValidDays, []string{scope}, allowed)
-		}
-		if oldID == nil || errors.Is(err, store.ErrNotFound) {
-			id, tok, err = s.store.CreateAPIToken(ctx, u.ID, name, c.ValidDays, []string{scope}, allowed)
-			if err == nil {
-				made = append(made, id)
-			}
-		}
-		if err == nil {
-			err = s.store.MarkConnectToken(ctx, id)
-		}
-		return id, tok, err
-	}
-	var oldRead, oldAct *int64
-	if old != nil {
-		oldRead, oldAct = old.ReadTokenID, old.ActionTokenID
-	}
-	readID, readTok, err := issue(oldRead, connectTokenName(q.Host, ""), store.ScopeRead)
+// ---- wrong codes: limit and audit entries per source
+
+// connectSource is what wrong codes are counted by: an IPv4 address, or the
+// /64 of an IPv6 address (one host usually has a whole /64).
+func connectSource(ip string) string {
+	a, err := netip.ParseAddr(ip)
 	if err != nil {
-		return "", "", nil, err
+		return ip
 	}
-	l = &store.ConnectLink{Origin: q.Origin, RedirectURI: q.RedirectURI, Name: c.Name, CallerIP: ip, ReadTokenID: &readID, ApprovedBy: u.Username}
-	if c.Access == "read_act" {
-		actID, tok, err := issue(oldAct, connectTokenName(q.Host, " actions"), store.ScopeSuspend)
-		if err != nil {
-			return "", "", nil, err
+	a = a.Unmap().WithZone("")
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
+// connectGuard counts the wrong codes of the exchange per source in a
+// sliding minute and keeps the audit log from growing with a flood: at
+// most one entry per source a minute; the refusals in between are counted
+// and named in the next entry, or in a summary entry once the source has
+// been quiet for a minute. It lives in memory (a restart forgets it, which
+// is harmless: it never becomes a block). The map is bounded: stale
+// sources are swept at most once a minute, and when connectSources are
+// held, new sources share one entry.
+type connectGuard struct {
+	mu      sync.Mutex
+	now     func() time.Time // nil = time.Now
+	max     int              // wrong codes a minute (0 = connectFailLimit)
+	m       map[string]*connectFails
+	sweptAt time.Time
+}
+
+type connectFails struct {
+	fails   []time.Time // of the last minute
+	auditAt time.Time   // the last audit entry
+	hidden  int         // refusals since then without an entry
+	lastWhy string
+}
+
+// connectSummary is a summary entry due for a quiet source.
+type connectSummary struct {
+	src, why string
+	n        int
+}
+
+func (g *connectGuard) clock() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
+}
+
+func (g *connectGuard) limit() int {
+	if g.max > 0 {
+		return g.max
+	}
+	return connectFailLimit
+}
+
+// sweep drops sources quiet for a minute, at most once a minute (call with
+// g.mu held); it returns the summaries due for them.
+func (g *connectGuard) sweep(now time.Time) []connectSummary {
+	if now.Sub(g.sweptAt) < time.Minute {
+		return nil
+	}
+	g.sweptAt = now
+	var out []connectSummary
+	for k, f := range g.m {
+		f.fails = prune(f.fails, now.Add(-time.Minute))
+		if len(f.fails) == 0 && now.Sub(f.auditAt) >= time.Minute {
+			if f.hidden > 0 {
+				out = append(out, connectSummary{src: k, why: f.lastWhy, n: f.hidden})
+			}
+			delete(g.m, k)
 		}
-		l.ActionTokenID, actTok = &actID, tok
-	} else if oldAct != nil {
-		if err := s.store.DeleteAPITokenByID(ctx, *oldAct); err != nil {
-			return "", "", nil, err
+	}
+	return out
+}
+
+// entry returns the state of src, or of the shared overflow entry when the
+// map is full (call with g.mu held); create adds a missing one.
+func (g *connectGuard) entry(src string, create bool) *connectFails {
+	if g.m == nil {
+		g.m = map[string]*connectFails{}
+	}
+	if f, ok := g.m[src]; ok {
+		return f
+	}
+	if len(g.m) >= connectSources {
+		src = connectOverflow
+		if f, ok := g.m[src]; ok {
+			return f
 		}
 	}
-	if err := s.store.SaveConnectLink(ctx, l); err != nil {
-		return "", "", nil, err
+	if !create {
+		return nil
 	}
-	return readTok, actTok, l, nil
+	f := &connectFails{}
+	g.m[src] = f
+	return f
+}
+
+// wait is how long src must wait before its next code is checked (0 =
+// now), and the summaries now due.
+func (g *connectGuard) wait(src string) (time.Duration, []connectSummary) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.clock()
+	due := g.sweep(now)
+	f := g.entry(src, false)
+	if f == nil {
+		return 0, due
+	}
+	f.fails = prune(f.fails, now.Add(-time.Minute))
+	n := g.limit()
+	if len(f.fails) < n {
+		return 0, due
+	}
+	return f.fails[len(f.fails)-n].Add(time.Minute).Sub(now), due
+}
+
+// fail notes a wrong code of src. write tells whether this refusal gets an
+// audit entry (and a log line); hidden is how many refusals of src went
+// without one since its last entry.
+func (g *connectGuard) fail(src, why string) (hidden int, write bool, due []connectSummary) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.clock()
+	due = g.sweep(now)
+	f := g.entry(src, true)
+	f.fails = append(prune(f.fails, now.Add(-time.Minute)), now)
+	if now.Sub(f.auditAt) < time.Minute {
+		f.hidden++
+		f.lastWhy = why
+		return 0, false, due
+	}
+	hidden, f.hidden, f.auditAt = f.hidden, 0, now
+	return hidden, true, due
+}
+
+// connectFlush writes the summary entries of sources that went quiet.
+func (s *Server) connectFlush(r *http.Request, due []connectSummary) {
+	if len(due) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	for _, x := range due {
+		s.log.Warn("CONNECT exchanges refused without an entry", "source", x.src, "count", x.n)
+		// the address of the entry is the source, not this request's
+		detail := fmt.Sprintf("%d more FullZit exchanges from %s refused without an entry (last: %s)", x.n, x.src, x.why)
+		if err := s.store.Audit(ctx, "FullZit connect", x.src, "connect.refused", "connect", detail); err != nil {
+			s.log.Error("audit log write failed", "action", "connect.refused", "err", err)
+		}
+	}
 }
 
 // connectTokenName is "FullZit <host>" (cut to the 100 bytes of a name).

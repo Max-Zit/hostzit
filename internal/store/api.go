@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/max-zit/hostzit/internal/auth"
 	"github.com/max-zit/hostzit/internal/netacl"
@@ -109,22 +110,37 @@ var ErrTokenAddress = errors.New("the token may not be used from this address")
 
 // CreateAPIToken makes a token for a user; the plain token is returned once.
 // allowed restricts the token to addresses or networks (nil = everywhere).
+// A user may hold at most 20 such tokens; the tokens of FullZit
+// connections do not count toward that (each connection needs a confirmed
+// Allow and holds at most two).
 func (s *Store) CreateAPIToken(ctx context.Context, userID int64, name string, validDays int, scopes, allowed []string) (int64, string, error) {
 	name, allowed, err := checkToken(name, validDays, scopes, allowed)
 	if err != nil {
 		return 0, "", err
 	}
 	var n int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM api_tokens WHERE user_id=$1`, userID).Scan(&n); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM api_tokens WHERE user_id=$1 AND NOT connect`, userID).Scan(&n); err != nil {
 		return 0, "", err
 	}
 	if n >= 20 {
 		return 0, "", errors.New("at most 20 API tokens per user")
 	}
+	return s.insertAPIToken(ctx, s.db, userID, name, validDays, scopes, allowed, false)
+}
+
+// querier is what a token change needs: the pool or a transaction.
+type querier interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// insertAPIToken stores a checked new token; connect marks a token of a
+// FullZit connection.
+func (s *Store) insertAPIToken(ctx context.Context, q querier, userID int64, name string, validDays int, scopes, allowed []string, connect bool) (int64, string, error) {
 	tok := APITokenPrefix + auth.RandomToken(30)
 	var id int64
-	err = s.db.QueryRow(ctx, `INSERT INTO api_tokens(user_id, name, token_hash, expires_at, created_at, scopes, allowed_ips) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		userID, name, auth.HashToken("api", tok), s.tokenExpiry(validDays), s.now(), scopes, allowed).Scan(&id)
+	err := q.QueryRow(ctx, `INSERT INTO api_tokens(user_id, name, token_hash, expires_at, created_at, scopes, allowed_ips, connect) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		userID, name, auth.HashToken("api", tok), s.tokenExpiry(validDays), s.now(), scopes, allowed, connect).Scan(&id)
 	return id, tok, err
 }
 
@@ -175,8 +191,14 @@ func (s *Store) RenewAPIToken(ctx context.Context, id, userID int64, name string
 	if err != nil {
 		return "", err
 	}
+	return s.renewAPIToken(ctx, s.db, id, userID, name, validDays, scopes, allowed)
+}
+
+// renewAPIToken gives a checked token record a new secret (ErrNotFound
+// when it no longer exists).
+func (s *Store) renewAPIToken(ctx context.Context, q querier, id, userID int64, name string, validDays int, scopes, allowed []string) (string, error) {
 	tok := APITokenPrefix + auth.RandomToken(30)
-	tag, err := s.db.Exec(ctx, `UPDATE api_tokens SET user_id=$2, name=$3, token_hash=$4, expires_at=$5, created_at=$6, scopes=$7, allowed_ips=$8 WHERE id=$1`,
+	tag, err := q.Exec(ctx, `UPDATE api_tokens SET user_id=$2, name=$3, token_hash=$4, expires_at=$5, created_at=$6, scopes=$7, allowed_ips=$8 WHERE id=$1`,
 		id, userID, name, auth.HashToken("api", tok), s.tokenExpiry(validDays), s.now(), scopes, allowed)
 	if err != nil {
 		return "", err

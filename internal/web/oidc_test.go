@@ -91,6 +91,14 @@ func TestCompanySignIn(t *testing.T) {
 		t.Fatalf("callback went to %q", loc)
 	}
 	c.page("/customers")
+	// CONNECT: a session of the company sign-in approves tokens for 90
+	// days, the password session of the same account for 365
+	if pg := c.page(newConnectTry("read").path()); !strings.Contains(pg, "90 days") {
+		t.Fatal("company sign-in session: CONNECT lifetime not 90 days")
+	}
+	if pg := a.page(newConnectTry("read").path()); !strings.Contains(pg, "365 days") {
+		t.Fatal("password session: CONNECT lifetime not 365 days")
+	}
 	_, loc = signIn("stranger@corp.test")
 	if !strings.HasPrefix(loc, "/login") {
 		t.Fatal("an unknown address signed in")

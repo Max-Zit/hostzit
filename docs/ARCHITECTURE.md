@@ -254,11 +254,17 @@ with EmailZit (section 11).
   strict session cookie); code 32 bytes hashed, 2 min, once, PKCE S256;
   `POST /api/v1/connect/token` → read token (`read`) + optional action token
   (`customers:suspend`: only suspend/unsuspend), ordinary tokens of the approver,
-  limited to the exchange address, 365 days (90 for accounts that can use the
-  company sign-in), dead when the approver is no longer an admin; renewal keeps
-  the token records; `DELETE /api/v1/connect` with the read token or End in
+  limited to the exchange address, 365 days (90 when the approver's session
+  was made by the company sign-in: `sessions.company`, migration 022), not
+  counted toward the 20 tokens per user, dead when the approver is no longer an
+  admin; issuing runs in one transaction under `pg_advisory_xact_lock` on the
+  origin (concurrent exchanges cannot orphan tokens); renewal keeps the token
+  records; `DELETE /api/v1/connect` with the read token or End in
   Settings → FullZit connections revokes both. Wrong codes: own limit 10/min per
-  address, never the sign-in block. Tables `connect_codes`, `connect_links`.
+  IPv4 address or IPv6 /64, never the sign-in block; at most one audit entry
+  per source a minute (bounded in-memory map). IPv6-literal FullZit addresses
+  are refused (CSP form-action cannot name them); a reverse proxy in front of
+  the admin port is not supported for CONNECT. Tables `connect_codes`, `connect_links`.
 
 ## 10. Version order (proposal)
 
