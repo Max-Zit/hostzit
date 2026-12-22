@@ -34,6 +34,7 @@ GET    /api/v1/server/status
 GET    /api/v1/customers/{id}/sites     websites, certificates, PHP, WordPress (customers:read or read)
 GET    /api/v1/certificates             ?expiring_within_days=30 (1–365) — certificates of the whole server
 GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200) — event feed (read)</pre>
+<p><code>PUT /api/v1/customers/{id}/package</code> saves the change and applies the account and then every website. When only some websites could not be set up again, the answer is still 200 with the customer and <code>warnings</code> (a list of texts; those websites keep their old settings until the next save); 502 means the account itself could not be applied (the change is saved, the account shows as not ready).</p>
 
 <h2 id="monitoring">Monitoring (FullZit)</h2>
 <p>These calls only show what the panel has stored: they never look into the websites, never check for a new release over the network and show no disk paths.</p>

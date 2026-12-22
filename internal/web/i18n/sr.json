@@ -897,6 +897,7 @@
   "SSH shell access (SFTP is always included). The shell runs in the account's private file system view.": "SSH pristup ljusci (SFTP je uvek uključen). Ljuska radi u privatnom pogledu naloga na fajl sistem.",
   "Save": "Sačuvaj",
   "Save the lower limits anyway": "Ipak sačuvaj niža ograničenja",
+  "Saved, but these websites could not be set up again (they keep their old settings until the next save): %s": "Sačuvano, ali ovi sajtovi nisu mogli ponovo da se podese (zadržavaju stara podešavanja do sledećeg čuvanja): %s",
   "Saved.": "Sačuvano.",
   "Saved. PHP restarted with the new settings.": "Sačuvano. PHP je restartovan sa novim podešavanjima.",
   "Saved. The accounts get the new extensions in a minute.": "Sačuvano. Nalozi dobijaju nove ekstenzije za minut.",

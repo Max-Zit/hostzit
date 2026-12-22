@@ -34,6 +34,7 @@ GET    /api/v1/server/status
 GET    /api/v1/customers/{id}/sites     sajtovi, sertifikati, PHP, WordPress (customers:read ili read)
 GET    /api/v1/certificates             ?expiring_within_days=30 (1–365) — sertifikati celog servera
 GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200) — događaji (read)</pre>
+<p><code>PUT /api/v1/customers/{id}/package</code> čuva promenu i primenjuje nalog, a zatim svaki sajt. Kada samo neki sajtovi nisu mogli ponovo da se podese, odgovor je ipak 200 sa korisnikom i <code>warnings</code> (lista tekstova; ti sajtovi zadržavaju stara podešavanja do sledećeg čuvanja); 502 znači da sam nalog nije mogao da se primeni (promena je sačuvana, nalog se prikazuje kao nespreman).</p>
 
 <h2 id="monitoring">Nadzor (FullZit)</h2>
 <p>Ovi pozivi pokazuju samo ono što panel ima zapisano: nikada ne gledaju u sajtove, ne proveravaju novu verziju preko mreže i ne pokazuju putanje na disku.</p>

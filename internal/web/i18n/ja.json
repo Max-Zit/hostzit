@@ -897,6 +897,7 @@
   "SSH shell access (SFTP is always included). The shell runs in the account's private file system view.": "SSH シェルアクセス（SFTP は常に含まれます）。シェルはアカウント専用のファイルシステムビューで動作します。",
   "Save": "保存",
   "Save the lower limits anyway": "それでも低い上限を保存する",
+  "Saved, but these websites could not be set up again (they keep their old settings until the next save): %s": "保存しましたが、次のウェブサイトを再設定できませんでした（次に保存するまで以前の設定のままです）: %s",
   "Saved.": "保存しました。",
   "Saved. PHP restarted with the new settings.": "保存しました。新しい設定で PHP を再起動しました。",
   "Saved. The accounts get the new extensions in a minute.": "保存しました。アカウントには 1 分以内に新しい拡張機能が反映されます。",

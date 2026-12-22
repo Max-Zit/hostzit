@@ -897,6 +897,7 @@
   "SSH shell access (SFTP is always included). The shell runs in the account's private file system view.": "Toegang tot de SSH-shell (SFTP is altijd inbegrepen). De shell draait in de privéweergave van het bestandssysteem van het account.",
   "Save": "Opslaan",
   "Save the lower limits anyway": "Lagere limieten toch opslaan",
+  "Saved, but these websites could not be set up again (they keep their old settings until the next save): %s": "Opgeslagen, maar deze websites konden niet opnieuw worden ingesteld (ze houden hun oude instellingen tot de volgende keer opslaan): %s",
   "Saved.": "Opgeslagen.",
   "Saved. PHP restarted with the new settings.": "Opgeslagen. PHP is herstart met de nieuwe instellingen.",
   "Saved. The accounts get the new extensions in a minute.": "Opgeslagen. De accounts krijgen de nieuwe extensies binnen een minuut.",

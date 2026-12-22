@@ -897,6 +897,7 @@
   "SSH shell access (SFTP is always included). The shell runs in the account's private file system view.": "SSH shell 访问（始终包含 SFTP）。shell 运行在账户私有的文件系统视图中。",
   "Save": "保存",
   "Save the lower limits anyway": "仍然保存较低的上限",
+  "Saved, but these websites could not be set up again (they keep their old settings until the next save): %s": "已保存，但以下网站无法重新设置（在下次保存之前保留旧设置）：%s",
   "Saved.": "已保存。",
   "Saved. PHP restarted with the new settings.": "已保存。PHP 已按新设置重启。",
   "Saved. The accounts get the new extensions in a minute.": "已保存。各账户将在一分钟内获得新扩展。",

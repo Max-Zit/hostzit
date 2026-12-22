@@ -897,6 +897,7 @@
   "SSH shell access (SFTP is always included). The shell runs in the account's private file system view.": "Accesso alla shell SSH (SFTP è sempre incluso). La shell gira nella vista privata del file system dell'account.",
   "Save": "Salva",
   "Save the lower limits anyway": "Salva comunque i limiti più bassi",
+  "Saved, but these websites could not be set up again (they keep their old settings until the next save): %s": "Salvato, ma questi siti web non è stato possibile configurarli di nuovo (mantengono le impostazioni precedenti fino al prossimo salvataggio): %s",
   "Saved.": "Salvato.",
   "Saved. PHP restarted with the new settings.": "Salvato. PHP è stato riavviato con le nuove impostazioni.",
   "Saved. The accounts get the new extensions in a minute.": "Salvato. Gli account ricevono le nuove estensioni entro un minuto.",
