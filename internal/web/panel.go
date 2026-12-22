@@ -545,7 +545,18 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := map[string]any{"account": c.Username, "id": x.ID}
-	if r.FormValue("files") != "" {
+	removeFiles := r.FormValue("files") != ""
+	// the folder stays when another website serves a folder inside it
+	usedBy := ""
+	if removeFiles {
+		var err error
+		if usedBy, err = s.folderUsedBy(r.Context(), x); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		removeFiles = usedBy == ""
+	}
+	if removeFiles {
 		args["remove_files"] = hosting.SiteDir(x.Domain)
 	}
 	if err := s.deleteSite(r.Context(), actor(r), x, args); err != nil {
@@ -556,7 +567,11 @@ func (s *Server) handleSiteDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.audit(r, "site.delete", "site:"+x.Domain, "files removed: %v", r.FormValue("files") != "")
+	s.audit(r, "site.delete", "site:"+x.Domain, "files removed: %v", removeFiles)
+	if usedBy != "" {
+		s.redirect(w, r, "/sites", translate(s.lang(r, userFrom(r)), "The website was deleted. Its folder ~/%s was kept because the website %s uses a folder inside it.", hosting.SiteDir(x.Domain), usedBy))
+		return
+	}
 	s.redirect(w, r, "/sites", "The website was deleted.")
 }
 

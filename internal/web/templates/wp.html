@@ -38,7 +38,7 @@
   {{if .Data.Live}}
     <p>{{.T "This is a staging copy of %s. Try changes here; visitors and search engines do not see it." .Data.Live.Domain}}</p>
     <div class="row">
-      <form method="post" action="/wordpress/{{$w.ID}}/push" data-confirm="{{.T "Copy this staging site over %s? A snapshot of the live site is made first." .Data.Live.Domain}}"><button class="primary">{{.T "Push to live"}}</button></form>
+      <form method="post" action="/wordpress/{{$w.ID}}/push" data-confirm="{{.T "Copy this staging site over %s? Its files and its database replace those of the live site: orders, comments and sign-ups made on the live site since the copy are lost. A snapshot of the live site is made first." .Data.Live.Domain}}"><button class="primary">{{.T "Push to live"}}</button></form>
       <form method="post" action="/wordpress/{{$w.ID}}/staging/delete" data-confirm="{{.T "Delete the staging copy with its files and database?"}}"><button class="ghost danger">{{template "icon" "trash"}}{{.T "Delete staging copy"}}</button></form>
     </div>
   {{else if .Data.Staging}}
@@ -84,7 +84,7 @@
 </section>
 <section class="panel">
   <div class="titlebar"><h2>{{template "icon" "disk"}}{{.T "Snapshots"}}</h2><form method="post" action="/wordpress/{{$w.ID}}/snapshot"><button class="ghost sm">{{template "icon" "plus"}}{{.T "Make a snapshot"}}</button></form></div>
-  <p class="small muted">{{.T "A snapshot holds the files and the database. It is made automatically before every update and stored in ~/backups."}}</p>
+  <p class="small muted">{{.T "A snapshot holds the files and the database and is stored in ~/backups. One is made automatically before every update and every push from staging; of those the newest 3 are kept. Snapshots you make yourself stay until you delete them."}}</p>
   {{if .Data.Snapshots}}
   <div class="table-wrap"><table><tbody>{{range .Data.Snapshots}}<tr>
     <td>{{$.Time .CreatedAt}}</td><td class="muted small">{{$.T .Note}}</td><td class="num">{{bytes .SizeB}}</td>

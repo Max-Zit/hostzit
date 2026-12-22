@@ -253,7 +253,7 @@ func (s *Server) handleCustomerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	back := "/customers/" + strconv.FormatInt(c.ID, 10)
 	pkg, _ := strconv.ParseInt(r.FormValue("package"), 10, 64)
-	old := c.Package
+	old, oldPkg := c.Package, c.PackageID
 	c.DisplayName, c.Email, c.PackageID = strings.TrimSpace(r.FormValue("display_name")), r.FormValue("email"), pkg
 	if v := r.FormValue("php"); v == "" || hosting.ValidPHPVersion(v) {
 		c.PHPVersion = v
@@ -263,7 +263,11 @@ func (s *Server) handleCustomerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, _ = s.store.CustomerByID(r.Context(), c.ID)
-	err := s.applyCustomer(r.Context(), actor(r), c)
+	apply := s.applyCustomer
+	if c.PackageID != oldPkg {
+		apply = s.applyCustomerAndSites // the upload size of each website
+	}
+	err := apply(r.Context(), actor(r), c)
 	s.audit(r, "customer.update", "customer:"+c.Username, "package %s → %s", old, c.Package)
 	if err != nil {
 		s.redirectErr(w, r, back, storeErr(err))
@@ -440,8 +444,9 @@ func (s *Server) handlePackages(w http.ResponseWriter, r *http.Request) {
 }
 
 type packageFormData struct {
-	P   *store.Package
-	PHP []string
+	P    *store.Package
+	PHP  []string
+	Over []overUse // customers above a lowered limit (asks for a confirmation)
 }
 
 func defaultPackage() *store.Package {
@@ -479,29 +484,93 @@ func (s *Server) handlePackageSave(w http.ResponseWriter, r *http.Request) {
 	if id, ok := pathID(r, "id"); ok {
 		p.ID = id
 	}
-	if err := s.store.SavePackage(r.Context(), p); err != nil {
+	formPage := func() *Page {
 		title := p.Name
 		if p.ID == 0 {
 			title = "New package"
 		}
-		pg := &Page{Title: title, Nav: "packages", Crumb: "Packages", CrumbURL: "/packages", Data: &packageFormData{P: p, PHP: s.phpVersions(r.Context())}}
+		return &Page{Title: title, Nav: "packages", Crumb: "Packages", CrumbURL: "/packages", Data: &packageFormData{P: p, PHP: s.phpVersions(r.Context())}}
+	}
+	// a lower limit than customers on the package already use: the
+	// administrator sees who is above it and confirms first (a disk limit
+	// below the use stops the account's websites from writing at once)
+	if p.ID != 0 && r.FormValue("confirm_over") == "" {
+		if old, err := s.store.PackageByID(r.Context(), p.ID); err == nil {
+			if over := s.overNewLimits(r.Context(), s.lang(r, userFrom(r)), old, p); len(over) > 0 {
+				pg := formPage()
+				pg.Data.(*packageFormData).Over = over
+				s.render(w, r, http.StatusConflict, "package", pg)
+				return
+			}
+		}
+	}
+	if err := s.store.SavePackage(r.Context(), p); err != nil {
+		pg := formPage()
 		pg.Error = translate(s.lang(r, userFrom(r)), storeErr(err))
 		s.render(w, r, http.StatusBadRequest, "package", pg)
 		return
 	}
 	s.audit(r, "package.save", "package:"+p.Slug, "disk %d MB, CPU %d %%, memory %d MB, %d sites", p.Limits.DiskMB, p.Limits.CPUPercent, p.Limits.MemoryMB, p.MaxSites)
-	// customers on the package get the new limits
+	// customers on the package get the new limits: the account, then its
+	// websites (the upload size is in each site's web server configuration)
 	if p.ID != 0 {
 		list, _ := s.store.Customers(r.Context(), store.CustomerFilter{})
+		by := actor(r)
 		for _, c := range list {
-			if c.PackageID == p.ID && c.Status != store.StatusTerminated {
-				if err := s.applyCustomer(r.Context(), actor(r), c); err != nil {
-					s.log.Warn("limits not applied", "customer", c.Username, "err", err)
-				}
+			if c.PackageID != p.ID || c.Status == store.StatusTerminated {
+				continue
+			}
+			if _, err := s.runJob("package.apply", &c.ID, c.Username, func(ctx context.Context) error {
+				return s.applyCustomerAndSites(ctx, by, c)
+			}); err != nil {
+				s.log.Warn("limits not applied", "customer", c.Username, "err", err)
 			}
 		}
 	}
 	s.redirect(w, r, "/packages", "Saved.")
+}
+
+// overUse is a customer above a lowered package limit.
+type overUse struct {
+	Username string
+	What     []string // translated, e.g. "disk space 1200 MB (new limit 1000 MB)"
+}
+
+// overNewLimits lists the customers on package old whose current use is
+// above a limit that p lowers (disk space from the last usage sample,
+// websites, databases, DNS zones). Limits that stay or rise are not
+// checked: a customer already above them is no news.
+func (s *Server) overNewLimits(ctx context.Context, lang string, old, p *store.Package) []overUse {
+	lower := func(o, n int) bool { return n < o }
+	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	if err != nil {
+		return nil
+	}
+	var out []overUse
+	for _, c := range list {
+		if c.PackageID != p.ID || c.Status == store.StatusTerminated {
+			continue
+		}
+		u := overUse{Username: c.Username}
+		if n := p.Limits.DiskMB; n > 0 && (old.Limits.DiskMB == 0 || lower(old.Limits.DiskMB, n)) && c.DiskKB/1024 > int64(n) {
+			u.What = append(u.What, translate(lang, "disk space %d MB (new limit %d MB)", c.DiskKB/1024, n))
+		}
+		if sites, dbs, zones, err := s.store.CountFor(ctx, c.ID); err == nil {
+			if lower(old.MaxSites, p.MaxSites) && sites > p.MaxSites {
+				u.What = append(u.What, translate(lang, "%d websites (new limit %d)", sites, p.MaxSites))
+			}
+			if lower(old.MaxDBs, p.MaxDBs) && dbs > p.MaxDBs {
+				u.What = append(u.What, translate(lang, "%d databases (new limit %d)", dbs, p.MaxDBs))
+			}
+			if lower(old.MaxZones, p.MaxZones) && zones > p.MaxZones {
+				u.What = append(u.What, translate(lang, "%d DNS zones (new limit %d)", zones, p.MaxZones))
+			}
+		}
+		if len(u.What) > 0 {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 func (s *Server) handlePackageDelete(w http.ResponseWriter, r *http.Request) {

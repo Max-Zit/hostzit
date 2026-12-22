@@ -76,21 +76,52 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 		return nil, err
 	}
 	domain := "staging." + strings.TrimPrefix(liveSite.Domain, "www.")
+	// The staging name must be free: the copy replaces the document root of
+	// the site it lands on, so an existing site of the customer (also one
+	// that has the name as an alias) would lose its files. Only the staging
+	// copy of this same WordPress may be copied over again.
+	st, err := s.store.SiteForName(ctx, domain)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		st = nil
+	case err != nil:
+		return nil, err
+	case st.CustomerID != c.ID:
+		return nil, errors.New("the staging name is used by another account on this server")
+	case st.Domain != domain:
+		return nil, errors.New("the staging name is an alias of another website of yours; remove the alias first")
+	default:
+		if in, werr := s.store.WPInstallForSite(ctx, st.ID); werr != nil || in.StagingOf == nil || *in.StagingOf != live.ID {
+			return nil, errors.New("a website with the staging name already exists in your account; delete it first (its files would be replaced)")
+		}
+	}
 	// the staging name in the customer's DNS zone, when it is hosted here
+	addedRecord := false
 	if z, err := s.store.ZoneFor(ctx, liveSite.Domain); err == nil && z.CustomerID == c.ID {
 		if hs := s.hostingSettings(ctx); hs.IPv4 != "" {
 			rel := hosting.RelName(domain+".", z.Name)
-			_, _ = s.store.AddRecord(ctx, z, hosting.Record{Name: rel, Type: "A", Content: hs.IPv4})
+			_, rerr := s.store.AddRecord(ctx, z, hosting.Record{Name: rel, Type: "A", Content: hs.IPv4})
+			addedRecord = rerr == nil
 			_ = s.applyZone(ctx, by, z)
 		}
 	}
-	st, err := s.store.SiteForName(ctx, domain)
-	if err != nil {
+	finished := false
+	if st == nil {
 		if st, err = s.addSite(ctx, by, c, domain, false); err != nil && st == nil {
 			return nil, err
 		}
-	} else if st.CustomerID != c.ID {
-		return nil, errors.New(domain + " belongs to another account")
+		// a staging copy that cannot be finished takes its new site away
+		// again (not its files: the folder may have been there before), so
+		// the name is free for the next try
+		created := st
+		defer func() {
+			if !finished {
+				_ = s.deleteSite(context.WithoutCancel(ctx), by, created, map[string]any{"account": c.Username, "id": created.ID})
+				if addedRecord {
+					s.dropStagingRecord(context.WithoutCancel(ctx), by, c, domain)
+				}
+			}
+		}()
 	}
 	st.WWW, st.Canonical, st.WordPress = false, "", true
 	if err := s.store.SaveSite(ctx, st); err != nil {
@@ -129,6 +160,7 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 	if err := s.store.AddWPInstall(ctx, stg); err != nil {
 		return nil, err
 	}
+	finished = true
 	_ = s.applySite(ctx, by, st, false)
 	s.kickCerts()
 	return s.store.WPInstallByID(ctx, stg.ID)
@@ -144,8 +176,9 @@ func (s *Server) pushStaging(ctx context.Context, by string, c *store.Customer, 
 	if err != nil {
 		return err
 	}
-	if _, err := s.snapshotWP(ctx, by, c, live, "before push from staging"); err != nil {
-		return fmt.Errorf("snapshot: %w", err)
+	snap, err := s.snapshotWP(ctx, by, c, live, noteBeforePush)
+	if err != nil {
+		return err
 	}
 	liveSite, err := s.store.SiteByID(ctx, live.SiteID)
 	if err != nil {
@@ -159,7 +192,14 @@ func (s *Server) pushStaging(ctx context.Context, by string, c *store.Customer, 
 		return err
 	}
 	if err := s.copyDatabase(ctx, by, c, stg, live, siteURL(stgSite), siteURL(liveSite)); err != nil {
-		return err
+		// the live database may be empty or half imported now: the
+		// snapshot from just before brings the live site back whole
+		s.log.Warn("push from staging: database copy failed, restoring the snapshot", "site", liveSite.Domain, "err", err)
+		if rerr := s.call(context.WithoutCancel(ctx), by, "wp.restore", map[string]string{"account": c.Username, "path": live.Path, "name": snap}, nil); rerr != nil {
+			return fmt.Errorf("the database could not be copied (%s) and the snapshot from before could not be restored (%s); restore it by hand below", storeErr(err), storeErr(rerr))
+		}
+		_ = s.call(ctx, by, "site.cache.purge", map[string]any{"account": c.Username, "id": live.SiteID}, nil)
+		return fmt.Errorf("the database could not be copied, so the live site was restored from the snapshot made just before: %s", storeErr(err))
 	}
 	_, _ = s.wpcli(ctx, by, c.Username, live.Path, "", "option", "update", "blog_public", "1")
 	_ = s.call(ctx, by, "site.cache.purge", map[string]any{"account": c.Username, "id": live.SiteID}, nil)
@@ -250,7 +290,11 @@ func (s *Server) handleStagingDelete(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if err := s.deleteSite(r.Context(), actor(r), x, map[string]any{"account": c.Username, "id": x.ID, "remove_files": hosting.SiteDir(x.Domain)}); err != nil && !errors.Is(err, errSiteRowKept) {
+	args := map[string]any{"account": c.Username, "id": x.ID, "remove_files": hosting.SiteDir(x.Domain)}
+	if usedBy, err := s.folderUsedBy(r.Context(), x); err != nil || usedBy != "" {
+		delete(args, "remove_files") // another website serves a folder inside it
+	}
+	if err := s.deleteSite(r.Context(), actor(r), x, args); err != nil && !errors.Is(err, errSiteRowKept) {
 		s.redirectErr(w, r, "/wordpress/"+strconv.FormatInt(in.ID, 10), storeErr(err))
 		return
 	}

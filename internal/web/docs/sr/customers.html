@@ -12,12 +12,12 @@
   <li><b>SSH</b> daje pristup ljusci; bez njega korisnik ima samo SFTP.</li>
   <li><b>Prijava u dva koraka</b>: korisnici na paketu moraju da podese prijavu u dva koraka pri prvoj prijavi i ne mogu da je isključe (Podešavanja → Prijava i bezbednost mogu je zahtevati za sve korisnike).</li>
 </ul>
-<p>Promena paketa odmah primenjuje nova ograničenja na sve njegove korisnike.</p>
+<p>Promena paketa primenjuje nova ograničenja na sve njegove korisnike i njihove sajtove (kao poslove, pod <b>Poslovi</b>); isto važi kada se korisnik prebaci na drugi paket. Kada je niže ograničenje ispod onoga što korisnici već troše (prostor na disku po poslednjem merenju, sajtovi, baze, DNS zone), čuvanje prvo navodi te korisnike i traži potvrdu: ograničenje prostora ispod potrošnje odmah sprečava njihove sajtove da čuvaju fajlove. Prostor na disku računa samo fajlove, ne i baze.</p>
 
 <h2 id="customers">Korisnici</h2>
 <ul>
   <li><b>Ime naloga</b>: 3–16 malih slova i cifara. To je Linux korisnik, SFTP prijava i prefiks baza (<code>shop_wp</code>).</li>
-  <li><b>Suspenduj</b>: sajtovi prikazuju stranicu „privremeno nedostupno", PHP i prijava korisnika staju. <b>Ukloni suspenziju</b> vraća sve.</li>
+  <li><b>Suspenduj</b>: sajtovi prikazuju stranicu „privremeno nedostupno", PHP, zakazani poslovi i prijava korisnika staju. <b>Ukloni suspenziju</b> vraća sve.</li>
   <li><b>Ugasi</b>: kao suspenzija; fajlovi se brišu posle perioda čekanja (Podešavanja → Hosting).</li>
   <li><b>Obriši odmah</b> (na dnu stranice korisnika) odmah briše nalog, njegove sajtove, fajlove, baze i DNS zone. Pošta na povezanom EmailZit-u ostaje tamo, jer je EmailZit poseban proizvod; forma navodi taj EmailZit, pa ugasite korisnika i tamo.</li>
   <li><b>Otvori korisnički panel</b> vas prijavljuje kao korisnika uz obaveštenje; sve što uradite beleži se sa vašim imenom.</li>

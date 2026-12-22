@@ -3,6 +3,12 @@
 {{$p := .Data.P}}{{$l := $p.Limits}}
 <h1>{{.T .Title}}</h1>
 <form method="post" action="{{if $p.ID}}/packages/{{$p.ID}}{{else}}/packages/new{{end}}" class="stack">
+{{with .Data.Over}}<section class="callout warn" role="alert">
+  <p><strong>{{$.T "These customers already use more than the new limits:"}}</strong></p>
+  <ul>{{range .}}<li><span class="mono">{{.Username}}</span>: {{range $i, $w := .What}}{{if $i}}, {{end}}{{$w}}{{end}}</li>{{end}}</ul>
+  <p class="small">{{$.T "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases."}}</p>
+  <label class="check"><input type="checkbox" name="confirm_over" value="1" required><span>{{$.T "Save the lower limits anyway"}}</span></label>
+</section>{{end}}
 <section class="panel">
   <h2>{{.T "Package"}}</h2>
   <div class="cols">
@@ -19,7 +25,7 @@
   <h2>{{.T "Resources"}}</h2>
   <p class="muted small">{{.T "The limits apply to everything the account runs (PHP, cron jobs, SSH, tools) through its own control group. 0 means no limit."}}</p>
   <div class="cols">
-    <label>{{.T "Disk space (MB)"}}<input type="number" name="disk_mb" value="{{$l.DiskMB}}" min="0" required></label>
+    <label>{{.T "Disk space (MB)"}}<input type="number" name="disk_mb" value="{{$l.DiskMB}}" min="0" required><small>{{.T "Files only; databases are not counted."}}</small></label>
     <label>{{.T "Files (inodes)"}}<input type="number" name="inodes" value="{{$l.Inodes}}" min="0" required></label>
   </div>
   <div class="cols">
