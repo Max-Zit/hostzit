@@ -288,6 +288,46 @@ type ImportReport struct {
 	Notes                          []string
 }
 
+// importName checks a website name or alias out of an archive like the
+// customer's own "new website" path: a normal host name, not a name of
+// the server or the panel, not at or below another account's zone or
+// website, not under the server's own domain. The archive comes from
+// another server (or a customer there), so an administrator's import
+// does not lift these checks.
+func (s *Server) importName(ctx context.Context, c *store.Customer, raw string) (string, error) {
+	dom, err := hosting.NormalizeDomain(raw)
+	if err != nil {
+		return "", err
+	}
+	if err := s.nameTaken(ctx, c.ID, dom); err != nil {
+		return dom, err
+	}
+	if err := s.providerName(ctx, c, dom); err != nil {
+		return dom, err
+	}
+	return dom, nil
+}
+
+// importAliases keeps the aliases that pass importName; every refused one
+// becomes a note of the report.
+func (s *Server) importAliases(ctx context.Context, c *store.Customer, site string, in []string, rep *ImportReport) []string {
+	out := []string{}
+	for _, a := range in {
+		n, err := s.importName(ctx, c, a)
+		if err != nil {
+			if n == "" {
+				n = a
+			}
+			rep.Notes = append(rep.Notes, site+": alias "+n+" was not imported: "+err.Error())
+			continue
+		}
+		if n != site && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // importCPanel creates the account from a cpmove archive in ImportDir.
 func (s *Server) importCPanel(ctx context.Context, by, file, username string, packageID int64) (_ *ImportReport, err error) {
 	rep := &ImportReport{}
@@ -378,8 +418,12 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 		if !ok {
 			continue
 		}
-		dom, err := hosting.NormalizeDomain(d)
+		dom, err := s.importName(ctx, c, d)
 		if err != nil {
+			if dom == "" {
+				dom = d
+			}
+			rep.Notes = append(rep.Notes, dom+": the website was not imported: "+err.Error())
 			continue
 		}
 		php := hs.DefaultPHP
@@ -392,7 +436,7 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 		}
 		x := &store.Site{CustomerID: c.ID, Account: c.Username, Domain: dom, DocRoot: nr, PHPVersion: php, WWW: true, Canonical: "", ForceHTTPS: true, CacheMinutes: 60, UploadMB: 64, AutoTLS: true}
 		if d == m.Main {
-			x.Aliases = parkedAliases(m)
+			x.Aliases = s.importAliases(ctx, c, dom, parkedAliases(m), rep)
 		}
 		if err := s.store.SaveSite(ctx, x); err != nil {
 			rep.Notes = append(rep.Notes, dom+": "+err.Error())

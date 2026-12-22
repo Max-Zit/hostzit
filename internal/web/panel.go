@@ -177,8 +177,12 @@ func (s *Server) domainAllowed(r *http.Request, c *store.Customer, dom string) e
 // customer's zone).
 func (s *Server) nameTaken(ctx context.Context, customerID int64, dom string) error {
 	hs := s.hostingSettings(ctx)
-	if hs.ServerName != "" && hosting.IsSubdomainOf(dom, hs.ServerName) {
-		return errors.New("names of the server itself cannot be used")
+	// the host name and the panel's host (PanelURL) with every name below
+	// them: the panel certificate and the SSO links use them
+	for _, n := range panelNames(hs) {
+		if hosting.IsSubdomainOf(dom, n) {
+			return errors.New("names of the server itself cannot be used")
+		}
 	}
 	for _, ns := range hs.Nameservers {
 		if dom == ns {

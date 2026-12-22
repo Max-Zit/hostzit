@@ -227,12 +227,22 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	}
 	// websites
 	for _, x := range m.Sites {
+		dom, err := s.importName(ctx, c, x.Domain)
+		if err != nil {
+			if dom == "" {
+				dom = x.Domain
+			}
+			rep.Notes = append(rep.Notes, dom+": the website was not imported: "+err.Error())
+			continue
+		}
+		x.Domain = dom
 		ver := x.PHPVersion
 		if !slices.Contains(installed, ver) {
 			ver = hs.DefaultPHP
 			rep.Notes = append(rep.Notes, x.Domain+": PHP "+x.PHPVersion+" is not installed here, it uses "+ver)
 		}
-		st := &store.Site{CustomerID: c.ID, Account: c.Username, Domain: x.Domain, Aliases: x.Aliases, DocRoot: x.DocRoot, PHPVersion: ver, WWW: x.WWW,
+		aliases := s.importAliases(ctx, c, dom, x.Aliases, rep)
+		st := &store.Site{CustomerID: c.ID, Account: c.Username, Domain: dom, Aliases: aliases, DocRoot: x.DocRoot, PHPVersion: ver, WWW: x.WWW,
 			Canonical: x.Canonical, ForceHTTPS: x.ForceHTTPS, HSTS: x.HSTS, Cache: x.Cache, CacheMinutes: x.CacheMinutes, WordPress: x.WordPress,
 			BlockXMLRPC: x.BlockXMLRPC, Redirects: x.Redirects, UploadMB: x.UploadMB, AutoTLS: true, IPAllow: x.IPAllow, IPDeny: x.IPDeny,
 			Hotlink: x.Hotlink, WAF: x.WAF, WAFDetect: x.WAFDetect, WAFExclude: x.WAFExclude, Protected: x.Protected, GeoMode: x.GeoMode, GeoList: x.GeoList, Extras: x.Extras}
