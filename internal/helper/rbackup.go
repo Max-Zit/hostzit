@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -80,7 +81,7 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 		}
 		// cleaned first: "/./home" or "//home" must not pass as another folder
 		p := path.Clean("/" + d.Path)
-		if !LocalBackupDirOK(p) {
+		if !LocalBackupDirOK(p) || !h.localBackupDirResolvedOK(p) {
 			return nil, userErr("choose another folder for the backups (not /, /home, folders the hosting accounts can write to or system folders)")
 		}
 		repo = path.Join(p, resticSubdir)
@@ -631,17 +632,112 @@ func (h *Helper) rbackupRestoreDB(ctx context.Context, a rbDBArgs) (any, error) 
 		return nil, failed("no database user for the restore: " + tail(err.Error(), 200))
 	}
 	defer cleanup()
-	if out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), client); err != nil {
+	out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), client)
+	if len(scan.Definers) > 0 {
+		// the user could name other owners (SET USER): whatever the load
+		// made, also a load that stopped half-way, is checked as root, and
+		// objects of anyone but the account's users are dropped again
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		msg := h.dropForeignDBObjects(cctx, a.Account, a.DB)
+		cancel()
+		if msg != "" {
+			return nil, failed(msg)
+		}
+	}
+	if err != nil {
 		return nil, failed(strings.ReplaceAll(tail(out+" "+err.Error(), 400), user, "restore"))
 	}
 	return map[string]string{"saved": saved}, nil
 }
 
+// dbObject is a view, trigger, routine or event of a database.
+type dbObject struct {
+	Kind  string // VIEW, TRIGGER, PROCEDURE, FUNCTION, PACKAGE, PACKAGE BODY, EVENT
+	Name  string
+	Owner dumpDefiner
+}
+
+// dbObjectKinds: what information_schema may answer, and how it is dropped.
+var dbObjectKinds = map[string]bool{"VIEW": true, "TRIGGER": true, "PROCEDURE": true, "FUNCTION": true, "PACKAGE": true, "PACKAGE BODY": true, "EVENT": true}
+
+// dbObjects lists the views, triggers, routines and events of a database
+// with their owners (as root). Names and owners come hex-encoded, so no
+// character in them can break the lines.
+func (h *Helper) dbObjects(ctx context.Context, db string) ([]dbObject, error) {
+	s := "'" + db + "'" // a valid database name (hosting.ValidDatabase): letters, digits and _
+	q := "SELECT 'VIEW', HEX(TABLE_NAME), HEX(DEFINER) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=" + s +
+		" UNION ALL SELECT 'TRIGGER', HEX(TRIGGER_NAME), HEX(DEFINER) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=" + s +
+		" UNION ALL SELECT ROUTINE_TYPE, HEX(ROUTINE_NAME), HEX(DEFINER) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=" + s +
+		" UNION ALL SELECT 'EVENT', HEX(EVENT_NAME), HEX(DEFINER) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=" + s + ";"
+	out, err := h.sql(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var objs []dbObject
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(f) != 3 || !dbObjectKinds[f[0]] {
+			return nil, fmt.Errorf("unexpected answer %q", clip(line, 80))
+		}
+		name, err1 := hex.DecodeString(f[1])
+		owner, err2 := hex.DecodeString(f[2])
+		if err1 != nil || err2 != nil || len(name) == 0 {
+			return nil, fmt.Errorf("unexpected answer %q", clip(line, 80))
+		}
+		o := dbObject{Kind: f[0], Name: string(name)}
+		// user@host; the host has no @ (a role as the owner has no host)
+		if i := strings.LastIndexByte(string(owner), '@'); i >= 0 {
+			o.Owner = dumpDefiner{User: string(owner[:i]), Host: string(owner[i+1:])}
+		} else {
+			o.Owner = dumpDefiner{User: string(owner)}
+		}
+		objs = append(objs, o)
+	}
+	return objs, nil
+}
+
+// dropForeignDBObjects drops every view, trigger, routine and event of db
+// whose owner is not a database user of the account (ownDefiners) and
+// answers what was wrong ("" = all owners are the account's).
+func (h *Helper) dropForeignDBObjects(ctx context.Context, account, db string) string {
+	objs, err := h.dbObjects(ctx, db)
+	if err != nil {
+		return "the owners of the restored views, triggers and routines could not be checked: " + tail(err.Error(), 200)
+	}
+	var foreign []string
+	var failed []string
+	ident := func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" }
+	for _, o := range objs {
+		if ownDefiners(account, []dumpDefiner{o.Owner}) == "" {
+			continue
+		}
+		what := strings.ToLower(o.Kind) + " " + clip(o.Name, 64) + " (owner " + clip(o.Owner.User, 64) + "@" + clip(o.Owner.Host, 64) + ")"
+		foreign = append(foreign, what)
+		if _, err := h.sql(ctx, "DROP "+o.Kind+" IF EXISTS "+ident(db)+"."+ident(o.Name)+";"); err != nil {
+			failed = append(failed, what)
+		}
+	}
+	if len(foreign) == 0 {
+		return ""
+	}
+	h.logf("restore of %s into %s: dropped objects of other owners: %s", account, db, strings.Join(foreign, ", "))
+	msg := "the dump made views, triggers or routines owned by someone who is not a database user of this account: " + strings.Join(foreign, ", ")
+	if len(failed) > 0 {
+		return msg + "; these could not be removed and need an administrator: " + strings.Join(failed, ", ")
+	}
+	return msg + "; they were removed and the restore counts as failed"
+}
+
 // dbRestoreArgv is the client command in the cage that reads a dump from
 // stdin; cnf is the option file's path as the client sees it (see
-// dbQueryArgv for --defaults-file and --sandbox).
+// dbQueryArgv for --defaults-file and --sandbox). --local-infile=0: no
+// LOAD DATA LOCAL, which would let a dump read files of whoever runs the
+// client (root, for dumps with owners).
 func dbRestoreArgv(cnf, db string) []string {
-	return []string{"/usr/bin/mariadb", "--defaults-file=" + cnf, "--sandbox", "--batch", "--max-allowed-packet=1G", "--database=" + db}
+	return []string{"/usr/bin/mariadb", "--defaults-file=" + cnf, "--sandbox", "--local-infile=0", "--batch", "--max-allowed-packet=1G", "--database=" + db}
 }
 
 // rbackupDBs lists the database dumps of a restore point.
@@ -761,4 +857,36 @@ func LocalBackupDirOK(p string) bool {
 	}
 	// /home2, /homes …: other home folders by name
 	return !strings.HasPrefix(p, "/home")
+}
+
+// localBackupDirResolvedOK checks the folder again with the links of its
+// existing part resolved: /srv/backups may be a link to /home/shop, or
+// /mnt/x a link to /var/lib/hostzit. Only root can make such links
+// outside the refused folders, so the answer holds until the backup runs.
+func (h *Helper) localBackupDirResolvedOK(p string) bool {
+	base, err := filepath.EvalSymlinks(h.realPath("/"))
+	if err != nil {
+		return false
+	}
+	existing, rest := h.realPath(p), ""
+	for {
+		if _, err := os.Lstat(existing); err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			break
+		}
+		rest = filepath.Join(filepath.Base(existing), rest)
+		existing = parent
+	}
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(base, filepath.Join(resolved, rest))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false // outside the server's / (a test root)
+	}
+	return LocalBackupDirOK(path.Clean("/" + filepath.ToSlash(rel)))
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -348,6 +349,74 @@ func init() {
 		h.ops["db.query"] = op{handle(h.dbQuery), false}
 		h.ops["db.export"] = op{handle(h.dbExport), false}
 	})
+}
+
+// tempDBUserMaxAge: no operation that makes a temporary database user
+// (db.query, db.import, rbackup.restore.db) runs longer than OpTimeout,
+// so an older one is a leftover of a helper that was killed or crashed
+// before its clean-up ran. Not "every one at start": `hostzit-helper call`
+// runs operations in its own process, and one of them may be running
+// while the service starts.
+var tempDBUserMaxAge = OpTimeout("db.query") + 5*time.Minute
+
+// SweepTempDBUsers drops leftover temporary database users
+// (hzq_<account>_<6 hex>@localhost older than tempDBUserMaxAge, by the
+// time their password was set) and their option files: in root's private
+// folder and in the accounts' private tmp. It logs what it removed.
+func (h *Helper) SweepTempDBUsers(ctx context.Context) {
+	out, err := h.sql(ctx, `SELECT User, COALESCE(UNIX_TIMESTAMP() - CAST(JSON_VALUE(Priv, '$.password_last_changed') AS SIGNED), -1) FROM mysql.global_priv WHERE Host='localhost' AND User LIKE 'hzq\\_%';`)
+	if err != nil {
+		h.logf("temporary database users not checked: %v", err)
+	} else {
+		var dropped []string
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			f := strings.Fields(line)
+			if len(f) != 2 || !tempDBUserRE.MatchString(f[0]) {
+				continue
+			}
+			// -1: no time known (should not happen): a leftover all the same
+			if age, err := strconv.ParseInt(f[1], 10, 64); err != nil || (age >= 0 && time.Duration(age)*time.Second < tempDBUserMaxAge) {
+				continue
+			}
+			dropTempDBUser(h, f[0])
+			dropped = append(dropped, f[0])
+		}
+		if len(dropped) > 0 {
+			h.logf("dropped %d leftover temporary database user(s): %s", len(dropped), strings.Join(dropped, ", "))
+		}
+	}
+	var files []string
+	for _, pattern := range []string{rootPrivateDir + "/.hzq-*.cnf", "/var/lib/hostzit/tmp/*/.hzq-*.cnf"} {
+		matches, _ := filepath.Glob(h.realPath(pattern))
+		for _, m := range matches {
+			// Lstat: a link is removed itself, never followed; the account
+			// folders' parent is root's, so the folder is the account's own
+			fi, err := os.Lstat(m)
+			if err != nil || time.Since(fi.ModTime()) < tempDBUserMaxAge {
+				continue
+			}
+			if os.Remove(m) == nil {
+				files = append(files, m)
+			}
+		}
+	}
+	if len(files) > 0 {
+		h.logf("removed %d leftover option file(s) of temporary database users: %s", len(files), strings.Join(files, ", "))
+	}
+}
+
+// RunTempDBUserSweep sweeps at start and then every 10 minutes.
+func (h *Helper) RunTempDBUserSweep(ctx context.Context) {
+	for {
+		sctx, cancel := context.WithTimeout(ctx, time.Minute)
+		h.SweepTempDBUsers(sctx)
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Minute):
+		}
+	}
 }
 
 // dropTempDBUser ends a one-request user: DROP USER keeps its open

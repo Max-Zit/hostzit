@@ -3,8 +3,14 @@ package helper
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 )
 
 // what mariadb-dump --routines --triggers writes for a trigger, a view and
@@ -26,12 +32,12 @@ func TestDumpDefiners(t *testing.T) {
 	if why := ownDefiners("shop", res.Definers); why != "" {
 		t.Fatalf("own users refused: %s", why)
 	}
-	// gzip gives the same
+	// gzip is refused: the loader would get the compressed bytes
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)
 	_, _ = zw.Write([]byte(definerDump))
 	_ = zw.Close()
-	if res2, err := dumpDefiners(&gz); err != nil || len(res2.Definers) != 2 {
+	if res2, err := dumpDefiners(&gz); err != nil || res2.Refused == "" {
 		t.Fatalf("gzip: %+v %v", res2, err)
 	}
 	// owners of someone else
@@ -42,9 +48,14 @@ func TestDumpDefiners(t *testing.T) {
 	}
 	// other spellings of the clause
 	for line, want := range map[string]dumpDefiner{
-		"CREATE DEFINER = 'root'@'localhost' VIEW v AS SELECT 1;": {"root", "localhost"},
-		"CREATE DEFINER=root@localhost VIEW v AS SELECT 1;":       {"root", "localhost"},
-		"/*!50017 definer=`ro``ot`@`%`*/":                         {"ro`ot", "%"},
+		"CREATE DEFINER = 'root'@'localhost' VIEW v AS SELECT 1;":      {"root", "localhost"},
+		"CREATE DEFINER=root@localhost VIEW v AS SELECT 1;":            {"root", "localhost"},
+		"/*!50017 definer=`ro``ot`@`%`*/":                              {"ro`ot", "%"},
+		"CREATE DEFINER\n=\n`root`@`localhost` VIEW v AS SELECT 1;":    {"root", "localhost"},
+		"CREATE DEFINER /* x */ = /* y */ 'root' @ 'localhost' VIEW v": {"root", "localhost"},
+		"/*!50013 DEFINER*/ /*!50013 =root@localhost*/ VIEW v":         {"root", "localhost"},
+		"/*M!100100 DEFINER -- c\n= \"root\"@\"localhost\" */":         {"root", "localhost"},
+		"CREATE DEFINER # c\n=`root`@localhost VIEW v":                 {"root", "localhost"},
 	} {
 		res, _ := dumpDefiners(strings.NewReader(line + "\n"))
 		if len(res.Definers) != 1 || res.Definers[0] != want {
@@ -57,14 +68,50 @@ func TestDumpDefiners(t *testing.T) {
 	if res, _ := dumpDefiners(strings.NewReader("CREATE DEFINER=(select 1) VIEW v AS SELECT 1;\n")); res.Refused == "" {
 		t.Error("an owner that cannot be read was accepted")
 	}
-	// the word in INSERT data is data, also across a long line
-	long := "INSERT INTO `p` VALUES ('" + strings.Repeat("x", 200<<10) + " DEFINER=`root`@`localhost`');\nCREATE TABLE `u` (`a` int);\n"
-	if res, _ := dumpDefiners(strings.NewReader(long)); len(res.Definers) != 0 || res.Refused != "" {
-		t.Errorf("INSERT data read as a clause: %+v", res)
+	// SQL SECURITY DEFINER and a column named definer are no clause
+	if res, _ := dumpDefiners(strings.NewReader("/*!50013 SQL SECURITY DEFINER */\nINSERT INTO `t` (`definer`) VALUES ('a');\n")); len(res.Definers) != 0 || res.Refused != "" {
+		t.Errorf("no clause: %+v", res)
+	}
+	// every line is searched, INSERT data and long lines too
+	long := "INSERT INTO `p` VALUES ('" + strings.Repeat("x", 3*dumpChunk) + "'), ('DEFINER=`root`@`localhost`');\nCREATE TABLE `u` (`a` int);\n"
+	if res, _ := dumpDefiners(strings.NewReader(long)); len(res.Definers) != 1 || res.Definers[0] != (dumpDefiner{"root", "localhost"}) {
+		t.Errorf("clause in INSERT data missed: %+v", res)
+	}
+	// a long line without a clause is fine (no line limit)
+	if res, _ := dumpDefiners(strings.NewReader("INSERT INTO `p` VALUES ('" + strings.Repeat("y", 5*dumpChunk) + "');\n")); len(res.Definers) != 0 || res.Refused != "" {
+		t.Errorf("long line: %+v", res)
+	}
+	// a clause cut by a chunk boundary anywhere (also in its comments) is found once
+	for _, clause := range []string{"DEFINER=`root`@`localhost`", "DEFINER /* a comment */ =\n `root` @ `localhost`"} {
+		for cut := dumpChunk - len(clause) - 2; cut <= dumpChunk+2; cut++ {
+			pad := strings.Repeat("z", cut-1) + " "
+			res, err := dumpDefiners(strings.NewReader(pad + clause + " VIEW v AS SELECT 1;\n"))
+			if err != nil || len(res.Definers) != 1 || res.Definers[0] != (dumpDefiner{"root", "localhost"}) || res.Refused != "" {
+				t.Fatalf("clause %q at %d: %+v %v", clause, cut, res, err)
+			}
+		}
+	}
+	// also when the overlap holds a clause that was already read
+	two := strings.Repeat("z", dumpChunk-100) + " DEFINER=`shop_app`@`localhost` " + strings.Repeat("z", 200) + " DEFINER=`root`@`localhost`\n"
+	if res, _ := dumpDefiners(strings.NewReader(two)); len(res.Definers) != 2 {
+		t.Errorf("overlap: %+v", res)
+	}
+	// "XDEFINER=" cut right before DEFINER by the overlap is not a clause
+	cutWord := strings.Repeat("z", 2*dumpChunk-dumpOverlap-1) + "XDEFINER=`root`@`localhost`\n" + strings.Repeat("z", dumpChunk)
+	if res, _ := dumpDefiners(strings.NewReader(cutWord)); len(res.Definers) != 0 || res.Refused != "" {
+		t.Errorf("word cut by the overlap: %+v", res)
+	}
+	// a comment between DEFINER and = that never ends: refused
+	if res, _ := dumpDefiners(strings.NewReader("CREATE DEFINER /* " + strings.Repeat("c", 2*dumpClauseLimit+dumpChunk))); res.Refused == "" {
+		t.Errorf("endless comment accepted: %+v", res)
 	}
 	// a clause after a long data line is still found
-	if res, _ := dumpDefiners(strings.NewReader(long + "CREATE DEFINER=`root`@`localhost` VIEW v AS SELECT 1;\n")); len(res.Definers) != 1 {
+	if res, _ := dumpDefiners(strings.NewReader(strings.Replace(long, "DEFINER", "DEF", 1) + "CREATE DEFINER=`root`@`localhost` VIEW v AS SELECT 1;\n")); len(res.Definers) != 1 {
 		t.Errorf("clause after long data: %+v", res)
+	}
+	// a USE line after a long line
+	if res, _ := dumpDefiners(strings.NewReader(strings.Repeat("y", 2*dumpChunk+7) + "\n  USE `other`;\n")); res.Refused == "" {
+		t.Error("USE after a long line not refused")
 	}
 	// switching to another database
 	for _, l := range []string{"USE `other_wp`;", "use other_wp", `\u other_wp`, "connect other_wp", "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `x`;", "/*!40000 USE `x`*/;"} {
@@ -135,5 +182,136 @@ func TestRestorePointDatabaseDefiners(t *testing.T) {
 	fr.fail["CREATE USER"] = true
 	if r := call(t, h, "rbackup.restore.db", restoreArgs(map[string]any{"db": "shop_wp"})); r.OK || !strings.Contains(r.Error, "~/backups/shop_wp-before-restore-") {
 		t.Fatalf("failure without the copy's place: %+v", r)
+	}
+}
+
+// A dump gives the same answer however the reader hands it out, and a
+// clause is never lost by where it stands.
+func FuzzDumpDefiners(f *testing.F) {
+	f.Add(definerDump, 3)
+	f.Add("CREATE DEFINER /* x */ = 'root'@'localhost' VIEW v", 0)
+	f.Add("/*!50013 DEFINER*/ /*!50013 =root@localhost*/", 100)
+	f.Fuzz(func(t *testing.T, dump string, pad int) {
+		if pad < 0 || pad > 2*dumpChunk {
+			pad = 0
+		}
+		in := strings.Repeat(" ", pad) + dump
+		a, err1 := dumpDefiners(strings.NewReader(in))
+		b, err2 := dumpDefiners(iotest.OneByteReader(strings.NewReader(in)))
+		if (err1 == nil) != (err2 == nil) || a.Refused != b.Refused || len(a.Definers) != len(b.Definers) {
+			t.Fatalf("%+v %v / %+v %v", a, err1, b, err2)
+		}
+		if pad == 0 {
+			// a clause found in the dump alone is found after padding too
+			c, _ := dumpDefiners(strings.NewReader(strings.Repeat(" ", dumpChunk-5) + dump))
+			if a.Refused == "" && c.Refused == "" && len(c.Definers) != len(a.Definers) {
+				t.Fatalf("padding changed the owners: %+v / %+v", a, c)
+			}
+		}
+	})
+}
+
+// After a load with owners, root reads the owners of everything in the
+// database: objects of anyone else are dropped and the restore fails with
+// the place of the copy from before.
+func TestRestorePointDatabaseForeignOwners(t *testing.T) {
+	hx := func(s string) string { return strings.ToUpper(hex.EncodeToString([]byte(s))) }
+	own := "VIEW\t" + hx("v") + "\t" + hx("shop_app@localhost") + "\nPROCEDURE\t" + hx("p") + "\t" + hx("hzq_shop_0a1b2c@localhost") + "\n"
+
+	h, fr := restoreTest(t)
+	fr.out["dump abcdef0123456789 /var/lib/hostzit/backup-stage/shop/db/shop_wp.sql"] = definerDump
+	fr.out["information_schema.VIEWS"] = own
+	if r := call(t, h, "rbackup.restore.db", restoreArgs(map[string]any{"db": "shop_wp"})); !r.OK || fr.has("DROP VIEW") || fr.has("DROP PROCEDURE") {
+		t.Fatalf("own owners: %+v %v", r, fr.calls)
+	}
+	if !fr.has("TRIGGER_SCHEMA='shop_wp'") || !fr.has("ROUTINE_SCHEMA='shop_wp'") || !fr.has("EVENT_SCHEMA='shop_wp'") {
+		t.Fatalf("owners not read: %v", fr.calls)
+	}
+	if !fr.has("--local-infile=0") {
+		t.Fatalf("client without --local-infile=0: %v", fr.argv)
+	}
+
+	// a trigger of root and a function of another account: dropped, failed
+	h, fr = restoreTest(t)
+	fr.out["dump abcdef0123456789 /var/lib/hostzit/backup-stage/shop/db/shop_wp.sql"] = definerDump
+	fr.out["information_schema.VIEWS"] = own + "TRIGGER\t" + hx("t`x") + "\t" + hx("root@localhost") + "\nFUNCTION\t" + hx("f") + "\t" + hx("other_app@localhost") + "\n"
+	r := call(t, h, "rbackup.restore.db", restoreArgs(map[string]any{"db": "shop_wp"}))
+	if r.OK || !strings.Contains(r.Error, "~/backups/shop_wp-before-restore-") || !strings.Contains(r.Error, "root@localhost") || !strings.Contains(r.Error, "removed") {
+		t.Fatalf("foreign owners: %+v", r)
+	}
+	if !fr.has("DROP TRIGGER IF EXISTS `shop_wp`.`t``x`") || !fr.has("DROP FUNCTION IF EXISTS `shop_wp`.`f`") || fr.has("DROP VIEW") {
+		t.Fatalf("drops: %v", fr.calls)
+	}
+	if !fr.has("DROP USER IF EXISTS 'hzq_shop_") {
+		t.Fatalf("temporary user left: %v", fr.calls)
+	}
+
+	// also when the load itself failed half-way
+	h, fr = restoreTest(t)
+	fr.out["dump abcdef0123456789 /var/lib/hostzit/backup-stage/shop/db/shop_wp.sql"] = definerDump
+	fr.out["information_schema.VIEWS"] = "EVENT\t" + hx("e") + "\t" + hx("root@localhost") + "\n"
+	fr.fail["/usr/bin/mariadb --defaults-file"] = true
+	if r := call(t, h, "rbackup.restore.db", restoreArgs(map[string]any{"db": "shop_wp"})); r.OK || !fr.has("DROP EVENT IF EXISTS `shop_wp`.`e`") {
+		t.Fatalf("failed load: %+v %v", r, fr.calls)
+	}
+
+	// owners that cannot be read: failed
+	h, fr = restoreTest(t)
+	fr.out["dump abcdef0123456789 /var/lib/hostzit/backup-stage/shop/db/shop_wp.sql"] = definerDump
+	fr.fail["information_schema.VIEWS"] = true
+	if r := call(t, h, "rbackup.restore.db", restoreArgs(map[string]any{"db": "shop_wp"})); r.OK || !strings.Contains(r.Error, "could not be checked") {
+		t.Fatalf("unchecked: %+v", r)
+	}
+
+	// without owners in the dump (no SET USER) nothing is read
+	h, fr = restoreTest(t)
+	if r := call(t, h, "rbackup.restore.db", restoreArgs(map[string]any{"db": "shop_wp"})); !r.OK || fr.has("information_schema") {
+		t.Fatalf("plain dump: %+v %v", r, fr.calls)
+	}
+}
+
+// Leftover temporary database users (older than any operation runs) and
+// their option files are removed; young ones (an operation of another
+// helper process may use them) and other users stay.
+func TestSweepTempDBUsers(t *testing.T) {
+	h, fr, root, _ := newTest(t)
+	old := strconv.Itoa(int(tempDBUserMaxAge/time.Second) + 60)
+	fr.out = map[string]string{}
+	fr.out["mysql.global_priv"] = "hzq_shop_0a1b2c\t" + old + "\nhzq_shop_ffffff\t30\nhzq_other_123abc\t-1\nshop_app\t" + old + "\nhzq_shop_x\t" + old + "\n"
+	files := map[string]bool{ // path → removed
+		"var/lib/hostzit/private/.hzq-old.cnf":   true,
+		"var/lib/hostzit/private/.hzq-young.cnf": false,
+		"var/lib/hostzit/private/restic.pass":    false,
+		"var/lib/hostzit/tmp/shop/.hzq-old.cnf":  true,
+		"var/lib/hostzit/tmp/shop/.hzq-new.cnf":  false,
+		"var/lib/hostzit/tmp/shop/other.cnf":     false,
+	}
+	past := time.Now().Add(-tempDBUserMaxAge - time.Minute)
+	for f := range files {
+		p := filepath.Join(root, f)
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(f, "young") && !strings.Contains(f, "new") {
+			_ = os.Chtimes(p, past, past)
+		}
+	}
+	h.SweepTempDBUsers(t.Context())
+	for _, u := range []string{"hzq_shop_0a1b2c", "hzq_other_123abc"} {
+		if !fr.has("DROP USER IF EXISTS '" + u + "'@'localhost'") {
+			t.Errorf("%s not dropped: %v", u, fr.calls)
+		}
+	}
+	for _, u := range []string{"hzq_shop_ffffff", "shop_app", "hzq_shop_x'"} {
+		if fr.has("DROP USER IF EXISTS '" + u) {
+			t.Errorf("%s dropped", u)
+		}
+	}
+	for f, gone := range files {
+		_, err := os.Stat(filepath.Join(root, f))
+		if gone != os.IsNotExist(err) {
+			t.Errorf("%s: removed %v, want %v", f, os.IsNotExist(err), gone)
+		}
 	}
 }

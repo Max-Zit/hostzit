@@ -411,7 +411,10 @@ type rcptResult struct {
 	Sent     []string
 	Bounced  map[string]string // permanent: the receiving server's answer
 	Deferred map[string]string // try again later
-	Host     string            // the MX that took the message
+	// NotTried: recipients no server was asked for (the time of this try
+	// ran out before their turn); they wait without counting as a try
+	NotTried []string
+	Host     string // the MX that took the message
 }
 
 // permanent reports an SMTP 5xx answer.
@@ -550,9 +553,7 @@ func deliverDirect(ctx context.Context, helo, from string, rcpts []string, msg [
 		list := byDomain[d]
 		if ctx.Err() != nil {
 			// the time of this try ran out (slow servers of other domains)
-			for _, r := range list {
-				res.Deferred[r] = "not tried: the time for this try ran out"
-			}
+			res.NotTried = append(res.NotTried, list...)
 			continue
 		}
 		hosts, perm, temp := directMX(ctx, d)

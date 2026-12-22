@@ -3,6 +3,7 @@ package helper
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -16,6 +17,7 @@ import (
 	"net/smtp"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -367,42 +369,56 @@ func (m *mailer) round(ctx context.Context) {
 // wait waits for the workers a round started.
 func (m *mailer) wait() { m.wg.Wait() }
 
-// work delivers the queued messages of one account, in order, while the
-// account is under its hourly limit. Every try counts against the limit
-// (also one that was deferred or refused by the receiver): a website
-// cannot make the server try a message to black-hole servers over and
-// over.
+// work delivers the queued messages of one account while the account is
+// under its hourly limit: first the messages that were never tried, in
+// order, then the retries, so new mail does not wait behind retries to
+// slow or unreachable servers. Every try counts against the limit (also
+// one that was deferred or refused by the receiver): a website cannot
+// make the server try a message to black-hole servers over and over.
 func (m *mailer) work(ctx context.Context, relay RelayConfig, name, dir string, ids []string) {
 	began := time.Now()
 	limit := m.limit(name)
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return
-		}
-		if time.Since(began) > mailTurnTime {
-			return
-		}
-		now := time.Now()
-		m.mu.Lock()
-		recent := m.sent[name][:0]
-		for _, t := range m.sent[name] {
-			if now.Sub(t) < time.Hour {
-				recent = append(recent, t)
+	for _, pass := range []int{passNew, passRetry} {
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
 			}
+			if time.Since(began) > mailTurnTime {
+				return
+			}
+			now := time.Now()
+			m.mu.Lock()
+			recent := m.sent[name][:0]
+			for _, t := range m.sent[name] {
+				if now.Sub(t) < time.Hour {
+					recent = append(recent, t)
+				}
+			}
+			m.sent[name] = recent
+			over := len(recent) >= limit
+			m.mu.Unlock()
+			if over {
+				return // the rest waits until the hour allows more
+			}
+			mctx, cancel := context.WithTimeout(ctx, mailMessageTime)
+			m.deliverPass(mctx, relay, name, dir, id, pass)
+			cancel()
 		}
-		m.sent[name] = recent
-		over := len(recent) >= limit
-		m.mu.Unlock()
-		if over {
-			return // the rest waits until the hour allows more
-		}
-		mctx, cancel := context.WithTimeout(ctx, mailMessageTime)
-		m.deliver(mctx, relay, name, dir, id)
-		cancel()
 	}
 }
 
+// the passes of work: messages never tried, retries, or any (tests)
+const (
+	passAny = iota
+	passNew
+	passRetry
+)
+
 func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, id string) {
+	m.deliverPass(ctx, relay, account, dir, id, passAny)
+}
+
+func (m *mailer) deliverPass(ctx context.Context, relay RelayConfig, account, dir, id string, pass int) {
 	envFile, emlFile := dir+"/"+id+".json", dir+"/"+id+".eml"
 	b, err := m.h.Sys.ReadAccountFile(envFile, maxEnvelope)
 	if err != nil {
@@ -426,6 +442,9 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 	}
 	if !q.NextTry.IsZero() && time.Now().Before(q.NextTry) {
 		return
+	}
+	if (pass == passNew && q.Tries > 0) || (pass == passRetry && q.Tries == 0) {
+		return // the other pass of work
 	}
 	msg, err := m.h.Sys.ReadAccountFile(emlFile, MaxMessage)
 	if err != nil {
@@ -517,8 +536,13 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 		}
 	}
 	// every try counts against the hourly limit, also one that was deferred
-	// or refused: retries to unreachable servers cost time too
-	count()
+	// or refused: retries to unreachable servers cost time too. A try in
+	// which no server was asked at all (its time ran out first) does not
+	// count and is no try of the message.
+	tried := len(res.Sent)+len(res.Bounced)+len(res.Deferred) > 0
+	if tried {
+		count()
+	}
 	if len(res.Sent) > 0 {
 		e := entry
 		e.To, e.Status, e.Detail = res.Sent, "sent", res.Host
@@ -529,27 +553,31 @@ func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, i
 		e.To, e.Status, e.Detail = []string{r}, "bounced", why
 		m.h.recordMail(account, e)
 	}
-	if len(res.Deferred) == 0 {
+	if len(res.Deferred) == 0 && len(res.NotTried) == 0 {
 		_ = m.h.Sys.Remove(envFile)
 		_ = m.h.Sys.Remove(emlFile)
 		m.h.logf("mail from %s: %d sent, %d refused by the receiver", account, len(res.Sent), len(res.Bounced))
 		return
 	}
 	var left []string
-	var last string
+	last := q.LastErr
 	for _, r := range q.To {
 		if why, ok := res.Deferred[r]; ok {
 			left = append(left, r)
 			last = why
+		} else if slices.Contains(res.NotTried, r) {
+			left = append(left, r)
 		}
 	}
 	q.To = left
-	q.Tries++
-	q.LastErr = last
-	q.NextTry = time.Now().Add(time.Duration(q.Tries*q.Tries) * time.Minute)
+	if tried {
+		q.Tries++
+		q.LastErr = last
+		q.NextTry = time.Now().Add(time.Duration(q.Tries*q.Tries) * time.Minute)
+	}
 	if time.Since(q.At) > 48*time.Hour {
 		e := entry
-		e.To, e.Status, e.Detail = left, "failed", "not delivered in 48 hours: "+last
+		e.To, e.Status, e.Detail = left, "failed", "not delivered in 48 hours: "+cmp.Or(last, "no server was reached in time")
 		done(e)
 		m.h.logf("mail from %s dropped after 48 h: %s", account, last)
 		return

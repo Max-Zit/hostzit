@@ -146,6 +146,52 @@ func TestMailerCountsTries(t *testing.T) {
 	}
 }
 
+// A try in which no server was asked (its time ran out first) is no try:
+// neither the hourly limit nor the message's tries count it.
+func TestMailerNotTriedIsNoTry(t *testing.T) {
+	h, _, root, _ := newTest(t)
+	f := newFakeMX(t)
+	useFakeMX(t, f)
+	if r := call(t, h, "mail.account", mailAccountArgs{Account: "shop1", Mail: MailAccount{Primary: "shop.test", Domains: []string{"shop.test"}}}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	queueMail(t, root, "shop1", "a1", queued{To: []string{"ok@dest.test"}, At: time.Now(), Subject: "One"}, "From: info@shop.test\nSubject: x\n\nx\n")
+	m := &mailer{h: h, sent: map[string][]time.Time{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m.deliver(ctx, RelayConfig{Mode: "direct"}, "shop1", SpoolRoot+"/shop1", "a1")
+	if len(m.sent["shop1"]) != 0 || strings.Contains(f.all(), "MAIL FROM") {
+		t.Fatalf("counted: %v\n%s", m.sent, f.all())
+	}
+	var q []QueueItem
+	_ = json.Unmarshal(call(t, h, "mail.queue", mailQueueArgs{Account: "shop1"}).Result, &q)
+	if len(q) != 1 || q[0].Tries != 0 {
+		t.Fatalf("queue %+v", q)
+	}
+}
+
+// New messages go before retries: a retry that comes first by name does
+// not take the hour's last place from a message never tried.
+func TestMailerNewBeforeRetries(t *testing.T) {
+	h, _, root, _ := newTest(t)
+	f := newFakeMX(t)
+	useFakeMX(t, f)
+	_ = os.MkdirAll(filepath.Join(root, "etc/hostzit/accounts"), 0o700)
+	_ = os.WriteFile(filepath.Join(root, "etc/hostzit/accounts/shop1.json"), []byte(`{"name":"shop1","number":1,"limits":{"mail_per_hour":1}}`), 0o600)
+	if r := call(t, h, "mail.account", mailAccountArgs{Account: "shop1", Mail: MailAccount{Primary: "shop.test", Domains: []string{"shop.test"}}}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	queueMail(t, root, "shop1", "a0", queued{To: []string{"ok@dest.test"}, At: time.Now().Add(-time.Hour), Tries: 2, NextTry: time.Now().Add(-time.Minute), Subject: "Retry"},
+		"From: retry@shop.test\nSubject: x\n\nx\n")
+	queueMail(t, root, "shop1", "b1", queued{To: []string{"ok@dest.test"}, At: time.Now(), Subject: "New"}, "From: new@shop.test\nSubject: x\n\nx\n")
+	m := &mailer{h: h, sent: map[string][]time.Time{}}
+	m.round(t.Context())
+	m.wait()
+	if all := f.all(); !strings.Contains(all, "MAIL FROM:<new@shop.test>") || strings.Contains(all, "MAIL FROM:<retry@shop.test>") {
+		t.Fatalf("order:\n%s", all)
+	}
+}
+
 // One archive per account at a time; another account is not held up.
 func TestBackupLockPerAccount(t *testing.T) {
 	unlock, err := lockBackup(context.Background(), "shop1")
@@ -156,6 +202,14 @@ func TestBackupLockPerAccount(t *testing.T) {
 	defer cancel()
 	if _, err := lockBackup(ctx, "shop1"); err == nil {
 		t.Fatal("a second archive of the same account was allowed")
+	}
+	// without a deadline it is refused after a short wait, not after the
+	// op's 30 minutes
+	defer func(w time.Duration) { backupLockWait = w }(backupLockWait)
+	backupLockWait = 30 * time.Millisecond
+	began := time.Now()
+	if _, err := lockBackup(context.Background(), "shop1"); err == nil || !strings.Contains(err.Error(), "still being made") || time.Since(began) > 5*time.Second {
+		t.Fatalf("second archive: %v after %s", err, time.Since(began))
 	}
 	other, err := lockBackup(context.Background(), "shop2")
 	if err != nil {
