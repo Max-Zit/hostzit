@@ -126,3 +126,44 @@ func TestPackageChangeSiteFailureIsWarning(t *testing.T) {
 		t.Fatalf("account failure: %d %s", st, out["_body"])
 	}
 }
+
+// W6: a staging copy that fails after its folder and database were made
+// removes the folder it made (not one that was there before) and drops the
+// staging database and user it created.
+func TestStagingFailureCleansUp(t *testing.T) {
+	e, _, c, sc := logicEnv(t)
+	ctx := context.Background()
+	sites, _ := e.st.Sites(ctx, c.ID)
+	live := wpOn(t, e, sites[0].ID, "sites/shop.example.com/public", nil)
+	sc.fail = func(op, args string) error {
+		if op == "wp" && strings.Contains(args, "config") {
+			return errors.New("wp-config.php not writable")
+		}
+		return nil
+	}
+	if _, err := e.srv.createStaging(ctx, "test", c, live); err == nil {
+		t.Fatal("no error")
+	}
+	if !sc.has("site.delete", `"remove_files":"sites/staging.shop.example.com"`) {
+		t.Fatalf("new folder not removed: %v", sc.calls)
+	}
+	if !sc.has("db.drop", "shop_stg") || !sc.has("db.user.drop", "shop_stg") {
+		t.Fatalf("staging database not dropped: %v", sc.calls)
+	}
+	if dbs, _ := e.st.Databases(ctx, c.ID); len(dbs) != 0 {
+		t.Fatalf("database rows left: %+v", dbs)
+	}
+	// the folder was there before: it stays
+	if _, err := e.srv.worker2(ctx, "test", c, "mkdir", "sites/staging.shop.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	sc.mu.Lock()
+	sc.calls = nil
+	sc.mu.Unlock()
+	if _, err := e.srv.createStaging(ctx, "test", c, live); err == nil {
+		t.Fatal("no error")
+	}
+	if sc.called("site.delete") == 0 || sc.has("site.delete", "remove_files") {
+		t.Fatalf("an older folder was removed (or the site kept): %d", sc.called("site.delete"))
+	}
+}

@@ -107,18 +107,30 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 	}
 	finished := false
 	if st == nil {
+		// was the folder there before? Only a folder this call made is
+		// removed again when the copy cannot be finished (a half copy
+		// counts against the disk space; an older folder may hold the
+		// customer's files)
+		folderNew := false
+		if _, serr := s.worker2(ctx, by, c, "stat", hosting.SiteDir(domain)); serr != nil && strings.Contains(serr.Error(), "not found") {
+			folderNew = true
+		}
 		if st, err = s.addSite(ctx, by, c, domain, false); err != nil && st == nil {
 			return nil, err
 		}
 		// a staging copy that cannot be finished takes its new site away
-		// again (not its files: the folder may have been there before), so
-		// the name is free for the next try
+		// again, so the name is free for the next try
 		created := st
 		defer func() {
 			if !finished {
-				_ = s.deleteSite(context.WithoutCancel(ctx), by, created, map[string]any{"account": c.Username, "id": created.ID})
+				bg := context.WithoutCancel(ctx)
+				args := map[string]any{"account": c.Username, "id": created.ID}
+				if used, uerr := s.folderUsedBy(bg, created); folderNew && uerr == nil && used == "" {
+					args["remove_files"] = hosting.SiteDir(domain)
+				}
+				_ = s.deleteSite(bg, by, created, args)
 				if addedRecord {
-					s.dropStagingRecord(context.WithoutCancel(ctx), by, c, domain)
+					s.dropStagingRecord(bg, by, c, domain)
 				}
 			}
 		}()
@@ -135,8 +147,22 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.AddDatabase(ctx, c.ID, dbName); err != nil && !errors.Is(err, store.ErrConflict) {
+	err = s.store.AddDatabase(ctx, c.ID, dbName)
+	if err != nil && !errors.Is(err, store.ErrConflict) {
 		return nil, err
+	}
+	if err == nil {
+		// the staging database (and its user of the same name) are new:
+		// a copy that cannot be finished drops them again
+		defer func() {
+			if !finished {
+				bg := context.WithoutCancel(ctx)
+				_ = s.call(bg, by, "db.drop", map[string]string{"account": c.Username, "name": dbName}, nil)
+				_ = s.call(bg, by, "db.user.drop", map[string]string{"account": c.Username, "user": dbName}, nil)
+				_ = s.store.DeleteDatabase(bg, c.ID, dbName)
+				_ = s.store.DeleteDBUser(bg, c.ID, dbName)
+			}
+		}()
 	}
 	pw := auth.RandomToken(24)
 	if err := s.call(ctx, by, "db.create", map[string]string{"account": c.Username, "name": dbName}, nil); err != nil {
