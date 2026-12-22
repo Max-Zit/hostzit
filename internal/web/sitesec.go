@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,7 +22,7 @@ func init() {
 		c("POST /sites/{id}/access", s.handleSiteAccess)
 		c("POST /sites/{id}/waf-rule", s.handleWAFRuleOff)
 		c("POST /sites/{id}/protect", s.handleSiteProtect)
-		c("POST /sites/{id}/protect/{n}/delete", s.handleSiteUnprotect)
+		c("POST /sites/{id}/protect/delete", s.handleSiteUnprotect)
 	})
 }
 
@@ -147,12 +148,14 @@ func (s *Server) handleSiteUnprotect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := "/sites/" + strconv.FormatInt(x.ID, 10) + "#access"
-	n, err := strconv.Atoi(r.PathValue("n"))
-	if err != nil || n < 0 || n >= len(x.Protected) {
-		s.notFound(w, r)
+	// by the folder, not by its place in the list: a list that changed
+	// meanwhile (another tab, another user) must not open another folder
+	path := r.FormValue("path")
+	n := slices.IndexFunc(x.Protected, func(p hosting.Protected) bool { return p.Path == path })
+	if path == "" || n < 0 {
+		s.redirectErr(w, r, back, "That folder is not protected (any more).")
 		return
 	}
-	path := x.Protected[n].Path
 	x.Protected = append(x.Protected[:n], x.Protected[n+1:]...)
 	if err := s.store.SaveSite(r.Context(), x); err != nil {
 		s.redirectErr(w, r, back, storeErr(err))

@@ -28,6 +28,8 @@ type Session struct {
 	UserAgent string
 	// ActingAdmin is the administrator working in a customer panel ("log in as").
 	ActingAdmin string
+	// SSO: opened with a one-time sign-in link (no password, no code given).
+	SSO bool
 }
 
 // CreateSession starts a session and returns the cookie value.
@@ -55,6 +57,18 @@ func (s *Store) CreateActingSession(ctx context.Context, userID int64, admin str
 	return tok, err
 }
 
+// CreateSSOSession starts a full session of a customer user from a one-time
+// sign-in link of the billing system: marked, because nobody typed a
+// password or a code for it.
+func (s *Store) CreateSSOSession(ctx context.Context, userID int64, life time.Duration, ip, ua string) (string, error) {
+	tok, x, err := s.CreateSession(ctx, userID, StageFull, life, ip, ua)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.db.Exec(ctx, `UPDATE sessions SET sso=true WHERE token_hash=$1`, x.Hash)
+	return tok, err
+}
+
 // SessionByToken loads a session by cookie value; expired or idle sessions
 // are deleted and reported as ErrNotFound. idle 0 disables the idle check.
 func (s *Store) SessionByToken(ctx context.Context, tok string, idle time.Duration) (*Session, error) {
@@ -62,8 +76,8 @@ func (s *Store) SessionByToken(ctx context.Context, tok string, idle time.Durati
 		return nil, ErrNotFound
 	}
 	x := &Session{Hash: auth.HashToken("session", tok)}
-	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin FROM sessions WHERE token_hash=$1`, x.Hash).
-		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin)
+	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, sso FROM sessions WHERE token_hash=$1`, x.Hash).
+		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.SSO)
 	if err != nil {
 		return nil, notFound(err)
 	}

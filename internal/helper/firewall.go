@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,7 +185,11 @@ func (h *Helper) firewall(ctx context.Context, a firewallArgs) (any, error) {
 		in = &Inbound{TCP: tcp, UDP: udp}
 		res.TCP, res.UDP = tcp, udp
 	}
-	panel, err := portSet(a.Panel)
+	panels := a.Panel
+	if len(panels) == 0 {
+		panels = defaultPanelPorts
+	}
+	panel, err := portSet(panels, h.localServicePorts())
 	if err != nil {
 		return nil, userErr(err.Error())
 	}
@@ -194,6 +200,40 @@ func (h *Helper) firewall(ctx context.Context, a firewallArgs) (any, error) {
 		return nil, err
 	}
 	return res, nil
+}
+
+// emailzitPanelPort is the admin panel of EmailZit (agreed default).
+const emailzitPanelPort = 8444
+
+// localServicePorts are the other management ports on this server that
+// hosting accounts may not reach: the PowerDNS API (its port from the
+// helper's --pdns-url when that is a local address, else 8081) and, when
+// EmailZit is installed here, its panel. The panel (user hostzit), the
+// helper, EmailZit and root are not hosting uids and still reach them.
+func (h *Helper) localServicePorts() []int {
+	out := []int{pdnsAPIPort(h.PDNS.URL)}
+	if h.Sys.Exists(emailzitMarker) {
+		out = append(out, emailzitPanelPort)
+	}
+	return out
+}
+
+// pdnsAPIPort is the port of a local PowerDNS API address (8081 when the
+// address is not a local one or names no port).
+func pdnsAPIPort(raw string) int {
+	u, err := url.Parse(raw)
+	if err != nil || u.Port() == "" {
+		return 8081
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return 8081
+	}
+	p, err := strconv.Atoi(u.Port())
+	if err != nil || p < 1 || p > 65535 {
+		return 8081
+	}
+	return p
 }
 
 // sshdPorts are the ports the SSH server listens on ("port N" lines of

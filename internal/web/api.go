@@ -432,7 +432,7 @@ func (s *Server) apiCustomerCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]apiErr{"error": {Code: "invalid", Message: "unknown package", Field: "package"}})
 		return
 	}
-	if err := hosting.ValidAccount(in.Username); err != nil {
+	if err := hosting.ValidNewAccount(in.Username); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]apiErr{"error": {Code: "invalid", Message: err.Error(), Field: "username"}})
 		return
 	}

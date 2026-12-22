@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/max-zit/hostzit/internal/auth"
@@ -182,6 +183,22 @@ type backupArgs struct {
 	toTmp bool
 }
 
+// backupLocks: one archive per account at a time. A backup, a remote backup
+// and a move all write the dumps and hostzit-manifest.json under fixed
+// names in the account's tmp: two at once would pack each other's files.
+var backupLocks sync.Map // account → chan struct{} (capacity 1)
+
+func lockBackup(ctx context.Context, account string) (func(), error) {
+	v, _ := backupLocks.LoadOrStore(account, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, userErr("another backup of this account is still being made")
+	}
+}
+
 // backupCreate makes ~/backups/<name>.tar.gz: the home (without backups),
 // the database dumps and the manifest.
 func (h *Helper) backupCreate(ctx context.Context, a backupArgs) (any, error) {
@@ -198,6 +215,11 @@ func (h *Helper) backupCreate(ctx context.Context, a backupArgs) (any, error) {
 	if !ok {
 		return nil, userErr("no such account")
 	}
+	unlock, err := lockBackup(ctx, a.Account)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	tmp := hosting.TmpDir(a.Account)
 	var made []string
 	defer func() {

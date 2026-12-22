@@ -73,11 +73,24 @@ func (s *Server) archiveKind(ctx context.Context, by, file string) (*Manifest, s
 	if res.Manifest == "" {
 		return nil, res.CPanelUser, nil
 	}
-	var m Manifest
-	if err := json.Unmarshal([]byte(res.Manifest), &m); err != nil || m.Product != "hostzit" {
+	m, err := parseManifest(res.Manifest)
+	if err != nil {
 		return nil, "", errors.New("the archive's hostzit-manifest.json is invalid")
 	}
-	return &m, "", nil
+	return m, "", nil
+}
+
+// parseManifest reads a HostZit manifest (of an archive, or sent by the
+// source panel of a move).
+func parseManifest(s string) (*Manifest, error) {
+	if len(s) > 1<<20 {
+		return nil, fmt.Errorf("the manifest is too large (%d bytes)", len(s))
+	}
+	var m Manifest
+	if err := json.Unmarshal([]byte(s), &m); err != nil || m.Product != "hostzit" {
+		return nil, fmt.Errorf("the manifest is invalid (not a HostZit manifest)")
+	}
+	return &m, nil
 }
 
 // importHostZit creates an account from a HostZit archive in the import
@@ -376,13 +389,38 @@ func (s *Server) apiTransferImport(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 		Package  string `json:"package"`
+		// Manifest: the account's settings as the source panel built them
+		// from its database (HostZit 0.14.0 and later). The copy inside
+		// the archive is not used: the archive is made in the account's
+		// own tmp, where the customer could change it (a bigger package,
+		// other settings) before it is sent.
+		Manifest string `json:"manifest"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		apiError(w, http.StatusBadRequest, "invalid", "invalid request body")
+		return
+	}
+	if strings.TrimSpace(in.Manifest) == "" {
+		// an older source sends only the archive: its manifest cannot be
+		// trusted, so the account is not created from it here
+		apiError(w, http.StatusBadRequest, "source_too_old", "the source server must send the account's settings with the request (HostZit 0.14.0 or later): "+
+			"update the source and start the move again, or import the archive on the Import page and choose the package there")
+		return
+	}
 	by := actor(r)
-	m, err := s.readManifest(r.Context(), by, name)
-	if err != nil || m == nil {
+	m, err := parseManifest(in.Manifest)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "invalid", err.Error())
+		return
+	}
+	// the archive itself must be a HostZit archive (its own manifest is
+	// only checked for that, not used)
+	if am, err := s.readManifest(r.Context(), by, name); err != nil || am == nil {
 		apiError(w, http.StatusBadRequest, "invalid", "not a HostZit archive")
 		return
+	}
+	if in.Package == "" {
+		in.Package = m.Package
 	}
 	var pkg int64
 	if in.Package != "" {
@@ -595,7 +633,12 @@ func (s *Server) transferAccount(ctx context.Context, by string, c *store.Custom
 	var started struct {
 		JobID string `json:"job_id"`
 	}
-	if err := targetCall(ctx, base, token, fp, http.MethodPost, "/api/v1/transfers/"+made.Name+"/import", map[string]string{"username": c.Username}, &started); err != nil {
+	// the settings go with the request, as this panel built them from its
+	// database: the archive lay in the account's own tmp, so its copy of
+	// the manifest is not trusted by the target (a target before 0.14.0
+	// ignores "manifest" but takes the package from "package")
+	body := map[string]string{"username": c.Username, "package": c.PackageSlug, "manifest": manifest}
+	if err := targetCall(ctx, base, token, fp, http.MethodPost, "/api/v1/transfers/"+made.Name+"/import", body, &started); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(6 * time.Hour)

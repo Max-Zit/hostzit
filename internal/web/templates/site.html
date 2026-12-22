@@ -101,8 +101,8 @@
   {{else}}<p class="muted small">{{.T "Nothing blocked recently."}}</p>{{end}}
   {{end}}
   <h3 class="mt">{{.T "Folders with a password"}}</h3>
-  {{if $s.Protected}}<div class="table-wrap"><table><tbody>{{range $i, $p := $s.Protected}}<tr><td class="mono">{{$p.Path}}/</td><td class="small muted">{{range $j, $u := $p.Users}}{{if $j}}, {{end}}{{$u.Name}}{{end}}</td>
-    <td class="actions"><form method="post" action="/sites/{{$s.ID}}/protect/{{$i}}/delete" data-confirm="{{$.T "Remove the password from %s?" $p.Path}}"><button class="ghost sm" aria-label="{{$.T "Delete"}}">{{template "icon" "trash"}}</button></form></td></tr>{{end}}</tbody></table></div>{{end}}
+  {{if $s.Protected}}<div class="table-wrap"><table><tbody>{{range $p := $s.Protected}}<tr><td class="mono">{{$p.Path}}/</td><td class="small muted">{{range $j, $u := $p.Users}}{{if $j}}, {{end}}{{$u.Name}}{{end}}</td>
+    <td class="actions"><form method="post" action="/sites/{{$s.ID}}/protect/delete" data-confirm="{{$.T "Remove the password from %s?" $p.Path}}"><input type="hidden" name="path" value="{{$p.Path}}"><button class="ghost sm" aria-label="{{$.T "Delete"}}">{{template "icon" "trash"}}</button></form></td></tr>{{end}}</tbody></table></div>{{end}}
   <form method="post" action="/sites/{{$s.ID}}/protect" class="row mt">
     <input name="path" required placeholder="/private" class="mono" aria-label="{{.T "Folder"}}">
     <input name="user" required pattern="[A-Za-z0-9._@\-]{1,64}" placeholder="{{.T "User"}}" aria-label="{{.T "User"}}" autocomplete="off">

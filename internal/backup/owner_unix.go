@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"syscall"
@@ -35,6 +36,23 @@ func lchownLike(root *os.Root, name string, ref fs.FileInfo) error {
 func fchownLike(f *os.File, ref fs.FileInfo) error {
 	if uid, gid, ok := ids(ref); ok {
 		return f.Chown(uid, gid)
+	}
+	return nil
+}
+
+// ownerOnlyDir accepts a folder that only root or this process's user
+// owns and that nobody else can write (a staging folder made inside it
+// cannot be swapped by others).
+func ownerOnlyDir(fi fs.FileInfo) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("the owner of the folder is unknown")
+	}
+	if st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+		return errors.New("the folder above it belongs to another user")
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return errors.New("the folder above it can be written by others")
 	}
 	return nil
 }

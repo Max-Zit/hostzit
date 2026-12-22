@@ -149,6 +149,17 @@ func (s *Server) lockCustomer(id int64) func() {
 	return mu.Unlock
 }
 
+// lockLimits serialises the package-limit checks of one account with the
+// insert that follows them, so parallel requests cannot pass the same
+// count. It is not lockCustomer: the system changes after the insert take
+// that one themselves, and a long website apply must not hold up a count.
+func (s *Server) lockLimits(id int64) func() {
+	m, _ := s.limitMu.LoadOrStore(id, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 func (s *Server) call(ctx context.Context, by, op string, args, result any) error {
 	if s.help == nil {
 		return errors.New("no helper")
@@ -351,13 +362,6 @@ func (s *Server) addSite(ctx context.Context, by string, c *store.Customer, doma
 	if err != nil {
 		return nil, err
 	}
-	sites, _, zones, err := s.store.CountFor(ctx, c.ID)
-	if err != nil {
-		return nil, err
-	}
-	if s.hostingSettings(ctx).Mode != "dedicated" && sites >= p.MaxSites {
-		return nil, fmt.Errorf("the package allows %d websites", p.MaxSites)
-	}
 	hs := s.hostingSettings(ctx)
 	php := c.PHPVersion
 	if php == "" {
@@ -368,18 +372,30 @@ func (s *Server) addSite(ctx context.Context, by string, c *store.Customer, doma
 	if !x.WWW {
 		x.Canonical = ""
 	}
-	if err := s.store.SaveSite(ctx, x); err != nil {
+	// count and insert under the account's limit lock: two requests at
+	// once must not both take the last free place
+	if err := func() error {
+		defer s.lockLimits(c.ID)()
+		sites, _, _, err := s.store.CountFor(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		if hs.Mode != "dedicated" && sites >= p.MaxSites {
+			return fmt.Errorf("the package allows %d websites", p.MaxSites)
+		}
+		return s.store.SaveSite(ctx, x)
+	}(); err != nil {
 		return nil, err
 	}
 	if err := s.applySite(ctx, by, x, true); err != nil {
 		return x, fmt.Errorf("the website was saved but the web server could not be set up: %w", err)
 	}
 	if dns {
-		if _, err := s.store.ZoneFor(ctx, domain); errors.Is(err, store.ErrNotFound) && (hs.Mode == "dedicated" || zones < p.MaxZones) {
-			z, err := s.store.CreateZone(ctx, c.ID, domain, s.defaultRecords(ctx))
-			if err != nil {
-				return x, err
-			}
+		z, err := s.createZoneWithin(ctx, c, p, domain)
+		if err != nil {
+			return x, err
+		}
+		if z != nil {
 			if err := s.applyZone(ctx, by, z); err != nil {
 				return x, fmt.Errorf("the DNS zone was saved but could not be published: %w", err)
 			}
@@ -388,6 +404,24 @@ func (s *Server) addSite(ctx context.Context, by string, c *store.Customer, doma
 	}
 	s.kickCerts()
 	return x, nil
+}
+
+// createZoneWithin makes the DNS zone of a new website when no zone of
+// that name exists and the package has room for it (nil, nil otherwise);
+// counted and inserted under the limit lock.
+func (s *Server) createZoneWithin(ctx context.Context, c *store.Customer, p *store.Package, domain string) (*store.Zone, error) {
+	defer s.lockLimits(c.ID)()
+	if _, err := s.store.ZoneFor(ctx, domain); !errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	_, _, zones, err := s.store.CountFor(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	if s.hostingSettings(ctx).Mode != "dedicated" && zones >= p.MaxZones {
+		return nil, nil
+	}
+	return s.store.CreateZone(ctx, c.ID, domain, s.defaultRecords(ctx))
 }
 
 // setStatus suspends, unsuspends or terminates a customer and applies it.

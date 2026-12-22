@@ -14,3 +14,6 @@ const noFollow = 0
 func lchownLike(*os.Root, string, fs.FileInfo) error { return nil }
 
 func fchownLike(*os.File, fs.FileInfo) error { return nil }
+
+// ownerOnlyDir: Windows has no Unix modes to check.
+func ownerOnlyDir(fs.FileInfo) error { return nil }

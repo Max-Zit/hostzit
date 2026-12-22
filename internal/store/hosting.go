@@ -276,7 +276,7 @@ func CleanEmail(e string) (string, error) {
 // CreateCustomer adds a customer and its sign-in. The account number (uid)
 // is the lowest free one.
 func (s *Store) CreateCustomer(ctx context.Context, n NewCustomer) (*Customer, error) {
-	if err := hosting.ValidAccount(n.Username); err != nil {
+	if err := hosting.ValidNewAccount(n.Username); err != nil {
 		return nil, err
 	}
 	if n.UUID == "" {

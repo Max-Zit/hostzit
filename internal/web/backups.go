@@ -2,12 +2,16 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/max-zit/hostzit/internal/helper"
 	"github.com/max-zit/hostzit/internal/hosting"
@@ -105,7 +109,10 @@ func (s *Server) backupRequestFor(ctx context.Context, c *store.Customer, transf
 	}
 	s.manifestExtras(ctx, c, &man, transfer)
 	mb, _ := json.MarshalIndent(man, "", "  ")
-	name = "hostzit-" + s.now().UTC().Format("20060102-150405")
+	// a random part after the time: two backups in the same second (panel
+	// and API, a restore point) never write the same archive; the names
+	// still sort by time (remote copies are pruned oldest first by name)
+	name = "hostzit-" + s.now().UTC().Format("20060102-150405") + "-" + backupSuffix()
 	return name, man.Databases, string(mb)
 }
 
@@ -142,18 +149,54 @@ func (s *Server) handleBackupCreate(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	by := actor(r)
-	if _, err := s.runJob("backup.create", &c.ID, c.Username, func(ctx context.Context) error {
-		f, size, err := s.backupAccount(ctx, by, c)
-		if err == nil {
-			_ = s.store.Audit(ctx, by, "local", "backup.create", "customer:"+c.Username, fmt.Sprintf("%s (%d bytes)", f, size))
-		}
-		return err
-	}); err != nil {
+	if _, running := s.backupBusy.Load(c.ID); running {
+		s.redirectErr(w, r, "/backups", errBackupRunning.Error())
+		return
+	}
+	if !s.store.NoticeDue(r.Context(), "backupnow:"+c.Username, backupCooldown) {
+		s.redirectErr(w, r, "/backups", "A backup was started less than two minutes ago.")
+		return
+	}
+	if _, err := s.startBackup(actor(r), "local", c); err != nil {
 		s.redirectErr(w, r, "/backups", storeErr(err))
 		return
 	}
 	s.redirect(w, r, "/backups", "The backup is being made. Reload this page in a minute.")
+}
+
+// backupSuffix is the random part of an archive name: 6 hex digits (the
+// helper accepts a-z, 0-9 and -).
+func backupSuffix() string {
+	var b [3]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// backupCooldown: the customer panel starts at most one backup in this time.
+const backupCooldown = 2 * time.Minute
+
+//lint:ignore ST1005 a message for the page, translated as written
+var errBackupRunning = errors.New("A backup of this account is being made. Wait until it is finished.")
+
+// startBackup starts the job of an account backup unless one runs for the
+// account already (panel and API alike): parallel backups would each dump
+// every database as root and pack the whole home at the same time.
+func (s *Server) startBackup(by, via string, c *store.Customer) (*store.Job, error) {
+	if _, running := s.backupBusy.LoadOrStore(c.ID, true); running {
+		return nil, errBackupRunning
+	}
+	j, err := s.runJob("backup.create", &c.ID, c.Username, func(ctx context.Context) error {
+		defer s.backupBusy.Delete(c.ID)
+		f, size, err := s.backupAccount(ctx, by, c)
+		if err == nil {
+			_ = s.store.Audit(ctx, by, via, "backup.create", "customer:"+c.Username, fmt.Sprintf("%s (%d bytes)", f, size))
+		}
+		return err
+	})
+	if err != nil {
+		s.backupBusy.Delete(c.ID)
+	}
+	return j, err
 }
 
 var backupFileRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
@@ -275,14 +318,11 @@ func (s *Server) apiExport(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	by := apiActor(r)
-	j, err := s.runJob("backup.create", &c.ID, c.Username, func(ctx context.Context) error {
-		f, size, err := s.backupAccount(ctx, by, c)
-		if err == nil {
-			_ = s.store.Audit(ctx, by, "api", "backup.create", "customer:"+c.Username, fmt.Sprintf("%s (%d bytes)", f, size))
-		}
-		return err
-	})
+	j, err := s.startBackup(apiActor(r), "api", c)
+	if errors.Is(err, errBackupRunning) {
+		apiError(w, http.StatusConflict, "busy", "a backup of this account is being made")
+		return
+	}
 	if err != nil {
 		apiFail(w, err)
 		return

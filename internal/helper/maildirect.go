@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/max-zit/hostzit/internal/hosting"
@@ -213,7 +214,15 @@ func prepare(account string, ma MailAccount, q queued, msg []byte, sign bool, no
 	}
 	var add []string
 	from := ""
-	if l, err := pm.Header.AddressList("From"); err == nil && len(l) > 0 {
+	// one From header with one address: the check below and the DKIM
+	// signature (which signs the last From header) must see the same
+	// sender, and receivers judge a message with several by another one
+	if len(pm.Header["From"]) > 1 {
+		return prepared{Refusal: "the message has more than one From header"}
+	}
+	if l, err := pm.Header.AddressList("From"); err == nil && len(l) > 1 {
+		return prepared{Refusal: "the From header names more than one address"}
+	} else if err == nil && len(l) == 1 {
 		from = l[0].Address
 	} else if strings.TrimSpace(pm.Header.Get("From")) != "" {
 		return prepared{Refusal: "the From header is not a valid address"}
@@ -448,9 +457,26 @@ func mxHosts(ctx context.Context, r *net.Resolver, domain string) (hosts []strin
 
 // directDialer reaches port 25 of the receiving servers (a test sets its own).
 var directDialer = func(ctx context.Context, host string) (net.Conn, error) {
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if localName(host) {
+		return nil, fmt.Errorf("%s is not a public mail server", host)
+	}
+	all, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, err
+	}
+	// only public addresses: a domain whose MX (or A record) points at
+	// this server's loopback, the provider's private network or a
+	// link-local address must not let a website reach internal services
+	// on port 25 (EmailZit on this server is reached through its relay
+	// login, never this way)
+	var ips []net.IPAddr
+	for _, ip := range all {
+		if publicIP(ip.IP) {
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 && len(all) > 0 {
+		return nil, fmt.Errorf("%s has no public address", host)
 	}
 	// IPv4 first: receivers judge IPv6 senders harder (reverse DNS)
 	sort.SliceStable(ips, func(i, j int) bool { return ips[i].IP.To4() != nil && ips[j].IP.To4() == nil })
@@ -469,6 +495,32 @@ var directDialer = func(ctx context.Context, host string) (net.Conn, error) {
 	return nil, last
 }
 
+// cgnat is the shared address space of carriers (RFC 6598).
+var cgnat = net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+
+// publicIP reports an address mail may be delivered to directly: not
+// loopback, private (RFC 1918, IPv6 ULA), link-local, unspecified,
+// multicast, CGNAT (100.64/10) or an IPv4-mapped form of those.
+func publicIP(ip net.IP) bool {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	return ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() &&
+		!ip.IsInterfaceLocalMulticast() && !ip.IsMulticast() && !ip.IsUnspecified() && !cgnat.Contains(ip) &&
+		!ip.Equal(net.IPv4bcast) && !(len(ip) == net.IPv4len && ip[0] == 0)
+}
+
+// localName reports host names that never are a public mail server
+// (localhost and the names below it, .local, .internal, bare names).
+func localName(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if net.ParseIP(h) != nil {
+		return !publicIP(net.ParseIP(h))
+	}
+	return h == "" || !strings.Contains(h, ".") || h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".localdomain")
+}
+
 // directMX looks up the receiving hosts of a domain (a test sets its own).
 var directMX = func(ctx context.Context, domain string) ([]string, error, error) {
 	return mxHosts(ctx, net.DefaultResolver, domain)
@@ -485,6 +537,10 @@ func deliverDirect(ctx context.Context, helo, from string, rcpts []string, msg [
 			res.Bounced[r] = "not an address"
 			continue
 		}
+		if localName(d) {
+			res.Bounced[r] = d + " is not a public mail domain"
+			continue
+		}
 		if _, ok := byDomain[d]; !ok {
 			order = append(order, d)
 		}
@@ -492,6 +548,13 @@ func deliverDirect(ctx context.Context, helo, from string, rcpts []string, msg [
 	}
 	for _, d := range order {
 		list := byDomain[d]
+		if ctx.Err() != nil {
+			// the time of this try ran out (slow servers of other domains)
+			for _, r := range list {
+				res.Deferred[r] = "not tried: the time for this try ran out"
+			}
+			continue
+		}
 		hosts, perm, temp := directMX(ctx, d)
 		if perm != nil || temp != nil {
 			for _, r := range list {
@@ -543,7 +606,7 @@ func smtpSession(ctx context.Context, host, helo, from string, rcpts []string, m
 		if err != nil {
 			return false, err
 		}
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
+		_ = conn.SetDeadline(sessionDeadline(ctx, mailSessionTime))
 		c, err := smtp.NewClient(conn, host)
 		if err != nil {
 			_ = conn.Close()
@@ -785,7 +848,13 @@ type MailFailures struct {
 
 const mailFailuresFile = mailLogDir + "/failures.json"
 
+// mailStateMu guards the shared files the mail workers of several accounts
+// change (failure counts, relay state) and their read-and-reset by the panel.
+var mailStateMu sync.Mutex
+
 func (h *Helper) countFailure(account string, e MailLogEntry) {
+	mailStateMu.Lock()
+	defer mailStateMu.Unlock()
 	f := map[string]MailFailures{}
 	if b, err := h.Sys.ReadFile(mailFailuresFile); err == nil {
 		_ = json.Unmarshal(b, &f)
@@ -803,6 +872,8 @@ func (h *Helper) countFailure(account string, e MailLogEntry) {
 
 // mailFailures gives the counts and starts them again.
 func (h *Helper) mailFailures(_ context.Context, _ struct{}) (any, error) {
+	mailStateMu.Lock()
+	defer mailStateMu.Unlock()
 	f := map[string]MailFailures{}
 	if b, err := h.Sys.ReadFile(mailFailuresFile); err == nil {
 		_ = json.Unmarshal(b, &f)
@@ -822,6 +893,8 @@ const relayStateFile = mailLogDir + "/relays.json"
 // relayState remembers why a relay could not be used (cleared by the next
 // message it takes); the panel shows it and tells the administrator.
 func (h *Helper) relayState(id string, err error) {
+	mailStateMu.Lock()
+	defer mailStateMu.Unlock()
 	if id == "" {
 		id = "default"
 	}
