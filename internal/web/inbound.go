@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,12 +54,42 @@ func (s *Server) panelPorts(ctx context.Context) []int {
 	return ports
 }
 
+// panelTargets are the panels hosting accounts may not reach on this
+// server: the ports of panels listening on every address, and
+// "address:port" of panels listening on one address only (only that
+// address is closed: a panel on 10.0.0.5:443 must not cut the accounts off
+// their own websites at 127.0.0.1:443).
+func (s *Server) panelTargets(ctx context.Context) (ports []int, addrs []string) {
+	ports, addrs = []int{}, []string{}
+	n, _ := s.Network(ctx)
+	for _, l := range []string{n.AdminListen, n.PanelListen, s.RunningAdmin, s.RunningPanel} {
+		host, p, err := net.SplitHostPort(strings.TrimSpace(l))
+		port, perr := strconv.Atoi(p)
+		if err != nil || perr != nil || port < 1 || port > 65535 {
+			continue
+		}
+		ip, ierr := netip.ParseAddr(host)
+		if host == "" || ierr != nil || ip.IsUnspecified() {
+			// every address (or a name: the port alone, the safe side)
+			if !slices.Contains(ports, port) {
+				ports = append(ports, port)
+			}
+			continue
+		}
+		if a := netip.AddrPortFrom(ip.Unmap(), uint16(port)).String(); !slices.Contains(addrs, a) {
+			addrs = append(addrs, a)
+		}
+	}
+	return ports, addrs
+}
+
 // firewallArgs is the helper's firewall request: the blocked addresses and
 // the inbound rule.
 func (s *Server) firewallArgs(ctx context.Context) map[string]any {
 	// the panel ports always: hosting accounts may not reach the panels on
 	// this server, whether the inbound rule is on or off
-	a := map[string]any{"blocked": s.blockedList(ctx), "panel": s.panelPorts(ctx)}
+	ports, addrs := s.panelTargets(ctx)
+	a := map[string]any{"blocked": s.blockedList(ctx), "panel": ports, "panel_addrs": addrs}
 	if in := s.inboundSettings(ctx); in.On {
 		a["inbound"] = true
 		a["tcp"] = append(s.panelPorts(ctx), in.TCP...)

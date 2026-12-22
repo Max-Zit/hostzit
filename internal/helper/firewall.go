@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -55,7 +56,13 @@ var defaultPanelPorts = []int{8442, 8443}
 // matches connections to an address of this server (they leave through
 // lo, also when the server's public address is used), so a website can
 // still talk to a HostZit panel on another server.
-func FirewallConf(blocked []string, in *Inbound, panel []int) string {
+//
+// panelAddrs are panels that listen on one address only ("10.0.0.5:443",
+// "[2001:db8::5]:8442"): only connections to that address and port are
+// refused, so a panel on a specific address with port 443 does not cut the
+// accounts off their own websites over loopback HTTPS. Panels on all
+// addresses come in panel (port only).
+func FirewallConf(blocked []string, in *Inbound, panel []int, panelAddrs []string) string {
 	var v4, v6 []string
 	for _, b := range blocked {
 		if strings.Contains(b, ":") {
@@ -86,10 +93,25 @@ func FirewallConf(blocked []string, in *Inbound, panel []int) string {
 			rules += "\n        udp dport { " + joinPorts(in.UDP) + " } accept"
 		}
 	}
-	if len(panel) == 0 {
+	if len(panel) == 0 && len(panelAddrs) == 0 {
 		panel = defaultPanelPorts
 	}
 	accounts := fmt.Sprintf("meta skuid %d-%d", hosting.UIDBase+1, hosting.UIDBase+hosting.MaxAccounts)
+	panelRule := ""
+	if len(panel) > 0 {
+		panelRule = fmt.Sprintf("\n        %s oif lo tcp dport { %s } counter reject with tcp reset", accounts, joinPorts(panel))
+	}
+	for _, pa := range panelAddrs {
+		ap, err := netip.ParseAddrPort(pa)
+		if err != nil {
+			continue // checked by the caller
+		}
+		addr, fam := ap.Addr().Unmap(), "ip"
+		if addr.Is6() {
+			fam = "ip6"
+		}
+		panelRule += fmt.Sprintf("\n        %s oif lo %s daddr %s tcp dport %d counter reject with tcp reset", accounts, fam, addr, ap.Port())
+	}
 	return fmt.Sprintf(`# HostZit (generated, do not edit)
 table inet hostzit {}
 delete table inet hostzit
@@ -109,11 +131,10 @@ table inet hostzit {
     }
     chain output {
         type filter hook output priority 0; policy accept;
-        %[5]s tcp dport { 25, 465, 587 } counter reject with tcp reset
-        %[5]s oif lo tcp dport { %[6]s } counter reject with tcp reset
+        %[5]s tcp dport { 25, 465, 587 } counter reject with tcp reset%[6]s
     }
 }
-`, elems(v4), elems(v6), policy, rules, accounts, joinPorts(panel))
+`, elems(v4), elems(v6), policy, rules, accounts, panelRule)
 }
 
 func joinPorts(l []int) string {
@@ -153,6 +174,9 @@ type firewallArgs struct {
 	// running): hosting accounts may not connect to them on this server.
 	// Empty = 8442 and 8443.
 	Panel []int `json:"panel"`
+	// PanelAddrs are panels on one address only ("10.0.0.5:443"): only
+	// that address and port are closed to the accounts.
+	PanelAddrs []string `json:"panel_addrs,omitempty"`
 }
 
 type firewallResult struct {
@@ -186,14 +210,31 @@ func (h *Helper) firewall(ctx context.Context, a firewallArgs) (any, error) {
 		res.TCP, res.UDP = tcp, udp
 	}
 	panels := a.Panel
-	if len(panels) == 0 {
+	if len(panels) == 0 && len(a.PanelAddrs) == 0 {
 		panels = defaultPanelPorts
 	}
 	panel, err := portSet(panels, h.localServicePorts())
 	if err != nil {
 		return nil, userErr(err.Error())
 	}
-	if err := h.Sys.WriteFile("/etc/hostzit/firewall.nft", []byte(FirewallConf(list, in, panel)), 0o600, 0, 0); err != nil {
+	var addrs []string
+	for _, pa := range a.PanelAddrs {
+		ap, err := netip.ParseAddrPort(pa)
+		if err != nil || ap.Port() == 0 {
+			return nil, userErr("invalid panel address " + pa)
+		}
+		if ap.Addr().IsUnspecified() {
+			// 0.0.0.0 / [::]: every address, the port alone
+			if panel, err = portSet(panel, []int{int(ap.Port())}); err != nil {
+				return nil, userErr(err.Error())
+			}
+			continue
+		}
+		if s := ap.String(); !slices.Contains(addrs, s) && !slices.Contains(panel, int(ap.Port())) {
+			addrs = append(addrs, s)
+		}
+	}
+	if err := h.Sys.WriteFile("/etc/hostzit/firewall.nft", []byte(FirewallConf(list, in, panel, addrs)), 0o600, 0, 0); err != nil {
 		return nil, err
 	}
 	if _, err := h.Sys.Run(ctx, nil, "nft", "-f", "/etc/hostzit/firewall.nft"); err != nil {

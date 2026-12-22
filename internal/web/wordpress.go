@@ -430,8 +430,10 @@ func isQuotaErr(err error) bool {
 func (s *Server) snapshotWP(ctx context.Context, by string, c *store.Customer, in *store.WPInstall, note string) (string, error) {
 	auto := note != noteByHand
 	if auto {
-		// room first: the old automatic snapshots may be what filled the disk
-		s.pruneSnapshots(ctx, by, c, in.ID, keepAutoSnapshots)
+		// room first: the old automatic snapshots may be what filled the
+		// disk; one fewer than kept, so the new one makes keepAutoSnapshots
+		// again (pruning to keepAutoSnapshots freed nothing at the limit)
+		s.pruneSnapshots(ctx, by, c, in.ID, keepAutoSnapshots-1)
 	}
 	name := fmt.Sprintf("wp-%d-%s", in.ID, s.now().UTC().Format("20060102-150405"))
 	var res struct {

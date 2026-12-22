@@ -34,6 +34,7 @@ GET    /api/v1/server/status
 GET    /api/v1/customers/{id}/sites     sajtovi, sertifikati, PHP, WordPress (customers:read ili read)
 GET    /api/v1/certificates             ?expiring_within_days=30 (1–365) — sertifikati celog servera
 GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200) — događaji (read)</pre>
+<p><code>PUT /api/v1/customers/{id}/package</code> čuva promenu i primenjuje nalog, a zatim svaki sajt. Kada samo neki sajtovi nisu mogli ponovo da se podese, odgovor je ipak 200 sa korisnikom i <code>warnings</code> (lista tekstova; ti sajtovi zadržavaju stara podešavanja do sledećeg čuvanja); 502 znači da sam nalog nije mogao da se primeni (promena je sačuvana, nalog se prikazuje kao nespreman).</p>
 
 <h2 id="monitoring">Nadzor (FullZit)</h2>
 <p>Ovi pozivi pokazuju samo ono što panel ima zapisano: nikada ne gledaju u sajtove, ne proveravaju novu verziju preko mreže i ne pokazuju putanje na disku.</p>
@@ -56,7 +57,7 @@ GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200)
  ],
  "next_after": 43, "has_more": false}</pre>
 <ul>
-  <li><code>cert.renew_failed</code>: besplatni sertifikat nije mogao da se izda (više od dan posle dodavanja sajta) ili se ne obnavlja 10 dana pre isteka; <code>domain</code> i <code>reason</code>, jedno od <code>dns</code>, <code>caa</code>, <code>rate_limited</code>, <code>unauthorized</code>, <code>connection</code>, <code>timeout</code>, <code>other</code>, <code>unknown</code>. Tekst greške izdavaoca sertifikata se ne prenosi; ima ga <code>last_renew_error</code> sajta.</li>
+  <li><code>cert.renew_failed</code>: besplatni sertifikat nije mogao da se izda (više od dan posle dodavanja sajta) ili se ne obnavlja 10 dana pre isteka (samo sertifikati koje HostZit sam pribavlja i obnavlja; otpremljeni sertifikat kome ističe rok ne daje događaj, samo obaveštenje administratoru); <code>domain</code> i <code>reason</code>, jedno od <code>dns</code>, <code>caa</code>, <code>rate_limited</code>, <code>unauthorized</code>, <code>connection</code>, <code>timeout</code>, <code>other</code>, <code>unknown</code>. Tekst greške izdavaoca sertifikata se ne prenosi; ima ga <code>last_renew_error</code> sajta.</li>
   <li><code>malware.found</code>: provera na maliciozni kod našla je zaražene fajlove u nalogu; samo koliko (<code>files</code>), nikada koji su.</li>
   <li><code>service.down</code>: servis servera (<code>nginx</code>, <code>mariadb</code>, <code>postgresql</code>, <code>pdns</code>, <code>ssh</code>) ne radi.</li>
 </ul>

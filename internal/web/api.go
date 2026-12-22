@@ -361,6 +361,9 @@ type apiCustomerJSON struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	TerminatedAt  *time.Time `json:"terminated_at,omitempty"`
 	DeleteAfter   *time.Time `json:"delete_after,omitempty"`
+	// Warnings: what went wrong after a change that was saved (a package
+	// change whose websites could not all be set up again).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func toAPICustomer(c *store.Customer) apiCustomerJSON {
@@ -547,12 +550,23 @@ func (s *Server) apiCustomerPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, _ = s.store.CustomerByID(r.Context(), c.ID)
-	if err := s.applyCustomerAndSites(r.Context(), apiActor(r), c); err != nil {
+	// the change is saved: it is audited and answered 200 also when some
+	// websites could not be set up again (warnings); 502 only when the
+	// account itself could not be applied
+	fresh, _, siteErrs, err := s.applyPackageChange(r.Context(), apiActor(r), c.ID, c.PackageID)
+	if fresh != nil {
+		c = fresh
+	}
+	s.apiAudit(r, "customer.package", "customer:"+c.Username, "%s → %s", old, p.Slug)
+	if err != nil {
 		apiError(w, http.StatusBadGateway, "internal", storeErr(err))
 		return
 	}
-	s.apiAudit(r, "customer.package", "customer:"+c.Username, "%s → %s", old, p.Slug)
-	writeJSON(w, http.StatusOK, toAPICustomer(c))
+	out := toAPICustomer(c)
+	for _, e := range siteErrs {
+		out.Warnings = append(out.Warnings, "website not set up again: "+storeErr(e))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) apiCustomerStatus(status string) http.HandlerFunc {

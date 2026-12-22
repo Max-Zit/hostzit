@@ -9,7 +9,7 @@ import (
 )
 
 func TestFirewallConfOpenByDefault(t *testing.T) {
-	c := FirewallConf([]string{"198.51.100.0/24", "2001:db8::/32"}, nil, nil)
+	c := FirewallConf([]string{"198.51.100.0/24", "2001:db8::/32"}, nil, nil, nil)
 	for _, want := range []string{"policy accept;", "elements = { 198.51.100.0/24 }", "elements = { 2001:db8::/32 }", "ip saddr @blocked4 drop",
 		"tcp dport { 25, 465, 587 } counter reject"} {
 		if !strings.Contains(c, want) {
@@ -22,7 +22,7 @@ func TestFirewallConfOpenByDefault(t *testing.T) {
 }
 
 func TestFirewallConfInbound(t *testing.T) {
-	c := FirewallConf(nil, &Inbound{TCP: []int{22, 53, 80, 443, 8442, 8443}, UDP: []int{53, 443}}, []int{8442, 8443})
+	c := FirewallConf(nil, &Inbound{TCP: []int{22, 53, 80, 443, 8442, 8443}, UDP: []int{53, 443}}, []int{8442, 8443}, nil)
 	in := c[strings.Index(c, "chain input"):strings.Index(c, "chain output")]
 	for _, want := range []string{"policy drop;", "iif lo accept", "ct state established,related accept", "meta l4proto { icmp, ipv6-icmp } accept",
 		"tcp dport { 22, 53, 80, 443, 8442, 8443 } accept", "udp dport { 53, 443 } accept", "udp dport { 68, 546 } accept"} {
@@ -94,8 +94,8 @@ func TestFirewallKeepsEmailZitPorts(t *testing.T) {
 func TestFirewallPanelLoopback(t *testing.T) {
 	const rule = "meta skuid 1000001-1999999 oif lo tcp dport { 8442, 8443 } counter reject with tcp reset"
 	for name, c := range map[string]string{
-		"off":     FirewallConf(nil, nil, nil),
-		"inbound": FirewallConf(nil, &Inbound{TCP: []int{22}}, []int{8442, 8443}),
+		"off":     FirewallConf(nil, nil, nil, nil),
+		"inbound": FirewallConf(nil, &Inbound{TCP: []int{22}}, []int{8442, 8443}, nil),
 	} {
 		out := c[strings.Index(c, "chain output"):]
 		if !strings.Contains(out, rule) {
@@ -107,7 +107,7 @@ func TestFirewallPanelLoopback(t *testing.T) {
 		}
 	}
 	// other panel ports (Settings → Network) are what is refused
-	c := FirewallConf(nil, nil, []int{9442, 9443, 8443})
+	c := FirewallConf(nil, nil, []int{9442, 9443, 8443}, nil)
 	if !strings.Contains(c, "oif lo tcp dport { 9442, 9443, 8443 } counter reject") {
 		t.Errorf("custom ports:\n%s", c)
 	}
@@ -126,5 +126,40 @@ func TestFirewallPanelLoopback(t *testing.T) {
 	}
 	if _, err := h.firewall(context.Background(), firewallArgs{Panel: []int{70000}}); err == nil {
 		t.Error("invalid panel port accepted")
+	}
+}
+
+// A panel on one address only closes that address and port, not the port
+// on every address: a panel on 10.0.0.5:443 must leave the accounts'
+// loopback HTTPS to their own websites alone.
+func TestFirewallPanelSpecificAddress(t *testing.T) {
+	h, _, root, _ := newTest(t)
+	if _, err := h.firewall(context.Background(), firewallArgs{Panel: []int{8443}, PanelAddrs: []string{"10.0.0.5:443", "[2001:db8::5]:8442", "0.0.0.0:9000"}}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "etc", "hostzit", "firewall.nft"))
+	c := string(b)
+	for _, want := range []string{
+		"meta skuid 1000001-1999999 oif lo tcp dport { 8081, 8443, 9000 } counter reject with tcp reset",
+		"meta skuid 1000001-1999999 oif lo ip daddr 10.0.0.5 tcp dport 443 counter reject with tcp reset",
+		"meta skuid 1000001-1999999 oif lo ip6 daddr 2001:db8::5 tcp dport 8442 counter reject with tcp reset",
+	} {
+		if !strings.Contains(c, want) {
+			t.Errorf("missing %q in\n%s", want, c)
+		}
+	}
+	if strings.Contains(c, "dport { 443") || strings.Contains(c, ", 443") {
+		t.Errorf("port 443 closed on every address:\n%s", c)
+	}
+	// only panels on one address: no default ports added
+	if _, err := h.firewall(context.Background(), firewallArgs{PanelAddrs: []string{"10.0.0.5:8442", "10.0.0.5:8443"}}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(filepath.Join(root, "etc", "hostzit", "firewall.nft"))
+	if strings.Contains(string(b), "8442,") || !strings.Contains(string(b), "dport { 8081 }") || !strings.Contains(string(b), "ip daddr 10.0.0.5 tcp dport 8443") {
+		t.Errorf("addresses only:\n%s", b)
+	}
+	if _, err := h.firewall(context.Background(), firewallArgs{PanelAddrs: []string{"example.com:443"}}); err == nil {
+		t.Error("a name accepted as a panel address")
 	}
 }

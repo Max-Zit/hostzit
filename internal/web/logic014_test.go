@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -257,6 +258,27 @@ func TestAutoSnapshotsPruned(t *testing.T) {
 	if n := sc.called(`files {"account":"shop","req":{"op":"delete","path":"backups/wp-`); n != 3 {
 		t.Fatalf("%d snapshot files deleted, want 3", n)
 	}
+	// before a new automatic snapshot the older ones are pruned to one
+	// fewer than kept: at the disk limit that frees room for it
+	seen := -1
+	sc.fail = func(op, _ string) error {
+		if op == "wp.snapshot" {
+			l, _ := e.st.WPSnapshots(ctx, in.ID)
+			seen = 0
+			for _, x := range l {
+				if x.Auto {
+					seen++
+				}
+			}
+		}
+		return nil
+	}
+	if _, err := e.srv.snapshotWP(ctx, "test", c, in, noteBeforeUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if seen != keepAutoSnapshots-1 {
+		t.Fatalf("%d automatic snapshots while the next was made, want %d", seen, keepAutoSnapshots-1)
+	}
 	// a full disk gives a clear message
 	sc.fail = func(op, _ string) error {
 		if op == "wp.snapshot" {
@@ -310,12 +332,19 @@ func TestSiteDeleteKeepsSharedFolder(t *testing.T) {
 // site that stays broken through all checks does.
 func TestWPUpdateRechecks(t *testing.T) {
 	var answers atomic.Int32 // bad answers still to give
-	var queries sync.Map
+	var mu sync.Mutex
+	var log []string // every check: "<query> <status>"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		queries.Store(r.URL.RawQuery, true)
+		st := http.StatusOK
 		if answers.Load() > 0 {
 			answers.Add(-1)
-			http.Error(w, "warming up", http.StatusBadGateway)
+			st = http.StatusBadGateway
+		}
+		mu.Lock()
+		log = append(log, fmt.Sprintf("%s %d", r.URL.RawQuery, st))
+		mu.Unlock()
+		if st != http.StatusOK {
+			http.Error(w, "warming up", st)
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
@@ -324,6 +353,28 @@ func TestWPUpdateRechecks(t *testing.T) {
 	old := siteProbes
 	siteProbes = []string{srv.URL}
 	t.Cleanup(func() { siteProbes = old })
+	checks := func() (before int, after []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen := map[string]bool{}
+		for _, l := range log {
+			q, st, _ := strings.Cut(l, " ")
+			switch {
+			case q == "":
+				before++
+			case strings.HasPrefix(q, "hz-check="):
+				if seen[q] {
+					t.Errorf("check %q repeated: the page cache could answer it", q)
+				}
+				seen[q] = true
+				after = append(after, st)
+			default:
+				t.Errorf("unexpected check %q", q)
+			}
+		}
+		log = nil
+		return before, after
+	}
 
 	e, _, c, sc := logicEnv(t)
 	e.srv.wpRecheckDelay = time.Millisecond
@@ -331,29 +382,37 @@ func TestWPUpdateRechecks(t *testing.T) {
 	sites, _ := e.st.Sites(ctx, c.ID)
 	in := wpOn(t, e, sites[0].ID, "sites/shop.example.com/public", nil)
 
-	e.srv.wpAfterUpdate = func() { answers.Store(2) } // two bad answers, then fine
-	if err := e.srv.updateWP(ctx, "test", c, in, false); err != nil && strings.Contains(err.Error(), "restored") {
-		t.Fatal(err)
+	// two bad answers, then fine: three checks, the third healthy, no rollback
+	e.srv.wpAfterUpdate = func() { answers.Store(2) }
+	if err := e.srv.updateWP(ctx, "test", c, in, false); err != nil {
+		t.Fatalf("update after a short hiccup: %v", err)
+	}
+	if before, after := checks(); before != 1 || strings.Join(after, ",") != "502,502,200" {
+		t.Fatalf("checks: %d before, after %v", before, after)
 	}
 	if sc.called("wp.restore") != 0 {
 		t.Fatal("rolled back after a short hiccup")
 	}
-	n := 0
-	queries.Range(func(k, _ any) bool {
-		if strings.HasPrefix(k.(string), "hz-check=") {
-			n++
-		}
-		return true
-	})
-	if n < 3 {
-		t.Fatalf("%d distinct cache-busting checks, want 3", n)
-	}
-	e.srv.wpAfterUpdate = func() { answers.Store(wpRechecks) } // broken through all checks
-	if err := e.srv.updateWP(ctx, "test", c, in, false); err == nil || !strings.Contains(err.Error(), "restored") {
+	// broken through all checks: exactly wpRechecks bad checks, then one rollback
+	e.srv.wpAfterUpdate = func() { answers.Store(wpRechecks) }
+	err := e.srv.updateWP(ctx, "test", c, in, false)
+	if err == nil || err.Error() != "the website showed an error after the update, so the snapshot from before was restored" {
 		t.Fatalf("broken update: %v", err)
+	}
+	if before, after := checks(); before != 1 || strings.Join(after, ",") != "502,502,502" {
+		t.Fatalf("checks: %d before, after %v", before, after)
 	}
 	if sc.called("wp.restore") != 1 {
 		t.Fatal("not rolled back")
+	}
+	// a site that was already broken before the update is not rolled back
+	answers.Store(100)
+	e.srv.wpAfterUpdate = nil
+	if err := e.srv.updateWP(ctx, "test", c, in, false); err != nil {
+		t.Fatalf("update of a broken site: %v", err)
+	}
+	if before, after := checks(); before != 1 || len(after) != 0 || sc.called("wp.restore") != 1 {
+		t.Fatalf("broken before: %d before, %v after, %d restores", before, after, sc.called("wp.restore"))
 	}
 }
 

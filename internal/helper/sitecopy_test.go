@@ -1,6 +1,9 @@
 package helper
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,5 +82,61 @@ func TestSiteCopyFailureKeepsLive(t *testing.T) {
 	fr.fail["/usr/bin/mv -T -- /home/shop/sites/shop.test/public.hz-new-"] = true
 	if r := call(t, h, "site.copy", copyReq); r.OK || fr.index("/usr/bin/mv -T -- /home/shop/sites/shop.test/public.hz-old-") < 0 {
 		t.Fatalf("swap failure: %+v\n%s", r, strings.Join(fr.calls, "\n"))
+	}
+}
+
+// The op's time runs out during the swap: the way back (old folder back
+// in place) and the clean-up still run, with their own time.
+func TestSiteCopyRollbackAfterTimeout(t *testing.T) {
+	h, fr := copyTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	o := h.Sys.(*OS)
+	next := o.Runner
+	var canceled []string
+	o.Runner = func(c context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+		line := name + " " + strings.Join(args, " ")
+		if c.Err() != nil {
+			canceled = append(canceled, line)
+			return nil, c.Err()
+		}
+		if strings.Contains(line, "/usr/bin/mv -T -- /home/shop/sites/shop.test/public.hz-new-") {
+			cancel() // OpTimeout reached
+			_, _ = next(c, stdin, name, args...)
+			return nil, errors.New("killed")
+		}
+		return next(c, stdin, name, args...)
+	}
+	raw, _ := json.Marshal(copyReq)
+	if r := h.Do(ctx, Request{Op: "site.copy", Args: raw}); r.OK {
+		t.Fatal("copy reported as done")
+	}
+	if len(canceled) > 0 {
+		t.Fatalf("clean-up skipped after the time ran out: %v", canceled)
+	}
+	back := fr.index("/usr/bin/mv -T -- /home/shop/sites/shop.test/public.hz-old-")
+	gone := fr.index("/usr/bin/rm -rf -- /home/shop/sites/shop.test/public.hz-new-")
+	if back < 0 || gone < 0 {
+		t.Fatalf("no way back (%d) or clean-up (%d):\n%s", back, gone, strings.Join(fr.calls, "\n"))
+	}
+}
+
+// A snapshot whose archive fails (disk quota) leaves neither the dump nor
+// the cut archive in ~/backups.
+func TestWPSnapshotFailureCleansUp(t *testing.T) {
+	h, fr := copyTest(t)
+	fr.fail["/usr/bin/tar -czf /home/shop/backups/wp-1-x.tar.gz"] = true
+	r := call(t, h, "wp.snapshot", snapArgs{Account: "shop", Path: "sites/shop.test/public", Name: "wp-1-x"})
+	if r.OK {
+		t.Fatal("failed archive reported as done")
+	}
+	if !fr.has("/usr/bin/rm -f -- /home/shop/backups/wp-1-x.tar.gz") || !fr.has("/usr/bin/rm -f -- /home/shop/backups/wp-1-x.sql") {
+		t.Fatalf("leftovers not removed:\n%s", strings.Join(fr.calls, "\n"))
+	}
+	// a failed export removes its cut dump
+	h, fr = copyTest(t)
+	fr.fail["db export"] = true
+	if r := call(t, h, "wp.snapshot", snapArgs{Account: "shop", Path: "sites/shop.test/public", Name: "wp-1-x"}); r.OK || !fr.has("/usr/bin/rm -f -- /home/shop/backups/wp-1-x.sql") || fr.has("/usr/bin/tar") {
+		t.Fatalf("export failure: %+v\n%s", r, strings.Join(fr.calls, "\n"))
 	}
 }

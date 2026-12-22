@@ -194,8 +194,14 @@ func (s *Server) checkNotices(ctx context.Context) {
 		}
 		if x.CertStatus == "ok" && x.CertNotAfter != nil && x.CertNotAfter.Sub(s.now()) < 10*24*time.Hour {
 			c, _ := s.store.CustomerByID(ctx, x.CustomerID)
-			s.certEvent(ctx, x, c)
-			s.notify(ctx, "certexp:"+x.Domain, nil, "Certificate of "+x.Domain+" expires soon", "The certificate of "+x.Domain+" expires on "+x.CertNotAfter.Format("2006-01-02")+" and could not be renewed.\n")
+			if x.AutoTLS {
+				// only a certificate HostZit renews itself is a failed
+				// renewal; an uploaded one is the customer's to replace
+				s.certEvent(ctx, x, c)
+				s.notify(ctx, "certexp:"+x.Domain, nil, "Certificate of "+x.Domain+" expires soon", "The certificate of "+x.Domain+" expires on "+x.CertNotAfter.Format("2006-01-02")+" and could not be renewed.\n")
+			} else {
+				s.notify(ctx, "certexp:"+x.Domain, nil, "Certificate of "+x.Domain+" expires soon", "The uploaded certificate of "+x.Domain+" expires on "+x.CertNotAfter.Format("2006-01-02")+"; HostZit does not renew it. Upload a new one or switch the website to a free certificate.\n")
+			}
 		}
 	}
 }

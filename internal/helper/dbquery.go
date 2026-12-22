@@ -121,23 +121,13 @@ func dbQueryArgv(cnf, db string) []string {
 // it in the cage as the account: a new file (never through a link), 0600,
 // owned by the account. cnf is its name there.
 func (h *Helper) tempDBUser(ctx context.Context, account string, uid int, dbs []string) (user, cnf string, cleanup func(), err error) {
-	b := make([]byte, 21)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", nil, err
-	}
-	user = "hzq_" + account + "_" + hex.EncodeToString(b[:3])
-	pw := hex.EncodeToString(b[3:])
-	q := "CREATE USER '" + user + "'@'localhost' IDENTIFIED BY PASSWORD '" + NativeHash(pw) + "' WITH MAX_USER_CONNECTIONS 2;"
-	for _, d := range dbs {
-		q += "GRANT ALL PRIVILEGES ON `" + grantName(d) + "`.* TO '" + user + "'@'localhost';"
-	}
-	if _, err := h.sql(ctx, q); err != nil {
-		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
+	user, pw, err := h.createTempDBUser(ctx, account, dbs, false)
+	if err != nil {
 		return "", "", nil, err
 	}
 	cnf = randomName(".hzq-", ".cnf")
 	full := h.realPath(hosting.TmpDir(account) + "/" + cnf)
-	if err := h.writeAccountTmp(full, uid, []byte("[client]\nuser="+user+"\npassword="+pw+"\nsocket=/run/mysqld/mysqld.sock\n")); err != nil {
+	if err := h.writeAccountTmp(full, uid, tempDBCnf(user, pw)); err != nil {
 		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
 		return "", "", nil, err
 	}
@@ -146,6 +136,64 @@ func (h *Helper) tempDBUser(ctx context.Context, account string, uid int, dbs []
 		dropTempDBUser(h, user)
 	}
 	return user, cnf, cleanup, nil
+}
+
+// definerDBUser is tempDBUser for loading a dump whose views, triggers and
+// routines are owned by other users of the account: the user may also name
+// another user as the owner (DEFINER) of what it creates (MariaDB's SET
+// USER right, 10.5.2 and newer). The caller has checked that every owner
+// in the dump is a user of this account (ownDefiners), and the user itself
+// still reaches no database but the account's. Because that right must
+// not reach the customer, the option file is root's
+// (/var/lib/hostzit/private, 0700) and the client runs as root, outside
+// the cage, in sandbox mode; cnf is the file's full path.
+func (h *Helper) definerDBUser(ctx context.Context, account string, dbs []string) (user, cnf string, cleanup func(), err error) {
+	user, pw, err := h.createTempDBUser(ctx, account, dbs, true)
+	if err != nil {
+		return "", "", nil, err
+	}
+	_ = h.Sys.Mkdir(rootPrivateDir, 0o700, 0, 0)
+	cnf = rootPrivateDir + "/" + randomName(".hzq-", ".cnf")
+	full := h.realPath(cnf)
+	if err := h.writeAccountTmp(full, 0, tempDBCnf(user, pw)); err != nil {
+		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
+		return "", "", nil, err
+	}
+	cleanup = func() {
+		_ = os.Remove(full)
+		dropTempDBUser(h, user)
+	}
+	return user, cnf, cleanup, nil
+}
+
+// rootPrivateDir: root's own files of the helper (0700).
+const rootPrivateDir = "/var/lib/hostzit/private"
+
+func tempDBCnf(user, pw string) []byte {
+	return []byte("[client]\nuser=" + user + "\npassword=" + pw + "\nsocket=/run/mysqld/mysqld.sock\n")
+}
+
+// createTempDBUser makes the MariaDB user hzq_<account>_<random> with
+// rights on dbs only (setUser: see definerDBUser) and answers its password.
+func (h *Helper) createTempDBUser(ctx context.Context, account string, dbs []string, setUser bool) (user, pw string, err error) {
+	b := make([]byte, 21)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	user = "hzq_" + account + "_" + hex.EncodeToString(b[:3])
+	pw = hex.EncodeToString(b[3:])
+	q := "CREATE USER '" + user + "'@'localhost' IDENTIFIED BY PASSWORD '" + NativeHash(pw) + "' WITH MAX_USER_CONNECTIONS 2;"
+	for _, d := range dbs {
+		q += "GRANT ALL PRIVILEGES ON `" + grantName(d) + "`.* TO '" + user + "'@'localhost';"
+	}
+	if setUser {
+		q += "GRANT SET USER ON *.* TO '" + user + "'@'localhost';"
+	}
+	if _, err := h.sql(ctx, q); err != nil {
+		_, _ = h.sql(context.Background(), "DROP USER IF EXISTS '"+user+"'@'localhost'")
+		return "", "", err
+	}
+	return user, pw, nil
 }
 
 // writeAccountTmp creates a new file in an account's private tmp with

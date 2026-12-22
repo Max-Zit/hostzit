@@ -116,8 +116,8 @@ func (s *Server) handleRemoteBackupSave(w http.ResponseWriter, r *http.Request) 
 	if d.Type == "local" && !strings.Contains(d.Path, "..") { // ".." is refused below
 		// cleaned: "/./home" or "//home" must not pass as another folder
 		d.Path = path.Clean("/" + d.Path)
-		if d.Path == "/" || strings.HasPrefix(d.Path, "/home") || d.Path == "/var/lib/hostzit" || strings.HasPrefix(d.Path, "/var/lib/hostzit/") {
-			s.redirectErr(w, r, "/settings/remote-backup", "Choose another folder for the backups (not / or /home).")
+		if !helper.LocalBackupDirOK(d.Path) {
+			s.redirectErr(w, r, "/settings/remote-backup", "Choose another folder for the backups (not /, /home, temporary folders or HostZit's own folders).")
 			return
 		}
 	}

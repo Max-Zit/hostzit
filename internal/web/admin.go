@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -263,11 +264,27 @@ func (s *Server) handleCustomerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, _ = s.store.CustomerByID(r.Context(), c.ID)
-	apply := s.applyCustomer
 	if c.PackageID != oldPkg {
-		apply = s.applyCustomerAndSites // the upload size of each website
+		// the account and every website (the upload size of each site),
+		// with the customer read again under its lock; the change is saved
+		// and audited also when some websites could not be set up again
+		fresh, _, siteErrs, err := s.applyPackageChange(r.Context(), actor(r), c.ID, c.PackageID)
+		if fresh != nil {
+			c = fresh
+		}
+		s.audit(r, "customer.update", "customer:"+c.Username, "package %s → %s", old, c.Package)
+		if err != nil {
+			s.redirectErr(w, r, back, storeErr(err))
+			return
+		}
+		if len(siteErrs) > 0 {
+			s.redirectErr(w, r, back, translate(s.lang(r, userFrom(r)), "Saved, but these websites could not be set up again (they keep their old settings until the next save): %s", siteErrList(siteErrs)))
+			return
+		}
+		s.redirect(w, r, back, "Saved.")
+		return
 	}
-	err := apply(r.Context(), actor(r), c)
+	err := s.applyCustomer(r.Context(), actor(r), c)
 	s.audit(r, "customer.update", "customer:"+c.Username, "package %s → %s", old, c.Package)
 	if err != nil {
 		s.redirectErr(w, r, back, storeErr(err))
@@ -494,7 +511,8 @@ func (s *Server) handlePackageSave(w http.ResponseWriter, r *http.Request) {
 	// a lower limit than customers on the package already use: the
 	// administrator sees who is above it and confirms first (a disk limit
 	// below the use stops the account's websites from writing at once)
-	if p.ID != 0 && r.FormValue("confirm_over") == "" {
+	// (not on a dedicated server: its account gets no package limits)
+	if p.ID != 0 && r.FormValue("confirm_over") == "" && s.hostingSettings(r.Context()).Mode != "dedicated" {
 		if old, err := s.store.PackageByID(r.Context(), p.ID); err == nil {
 			if over := s.overNewLimits(r.Context(), s.lang(r, userFrom(r)), old, p); len(over) > 0 {
 				pg := formPage()
@@ -512,18 +530,38 @@ func (s *Server) handlePackageSave(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "package.save", "package:"+p.Slug, "disk %d MB, CPU %d %%, memory %d MB, %d sites", p.Limits.DiskMB, p.Limits.CPUPercent, p.Limits.MemoryMB, p.MaxSites)
 	// customers on the package get the new limits: the account, then its
-	// websites (the upload size is in each site's web server configuration)
+	// websites (the upload size is in each site's web server configuration),
+	// one customer after the other in one job; each is read again first,
+	// so one suspended or moved to another package meanwhile is skipped
+	// (applying the copy read here would undo that)
 	if p.ID != 0 {
 		list, _ := s.store.Customers(r.Context(), store.CustomerFilter{})
-		by := actor(r)
+		var ids []int64
 		for _, c := range list {
-			if c.PackageID != p.ID || c.Status == store.StatusTerminated {
-				continue
+			if c.PackageID == p.ID && c.Status != store.StatusTerminated {
+				ids = append(ids, c.ID)
 			}
-			if _, err := s.runJob("package.apply", &c.ID, c.Username, func(ctx context.Context) error {
-				return s.applyCustomerAndSites(ctx, by, c)
+		}
+		if len(ids) > 0 {
+			by, pkg := actor(r), p.ID
+			timeout := max(helper.OpTimeout("package.apply"), time.Duration(len(ids))*5*time.Minute)
+			if _, err := s.runJobFor("package.apply", nil, p.Slug, timeout, func(ctx context.Context) error {
+				var errs []error
+				for _, id := range ids {
+					c, _, siteErrs, err := s.applyPackageChange(ctx, by, id, pkg)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("customer %d: %w", id, err))
+					}
+					for _, e := range siteErrs {
+						errs = append(errs, fmt.Errorf("%s: %w", c.Username, e))
+					}
+					if ctx.Err() != nil {
+						break
+					}
+				}
+				return errors.Join(errs...)
 			}); err != nil {
-				s.log.Warn("limits not applied", "customer", c.Username, "err", err)
+				s.log.Warn("limits not applied", "package", p.Slug, "err", err)
 			}
 		}
 	}

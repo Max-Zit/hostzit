@@ -191,12 +191,37 @@ func TestRestoreFilesFirstAndBack(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dst, "secret.key.old")); !os.IsNotExist(err) {
 		t.Fatal(".old left after putting back")
 	}
-	// a good restore keeps the replaced file as .old
-	if _, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error { return nil }); err != nil {
+	// a good restore removes the replaced files (old keys are not kept)
+	if _, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error {
+		if read("secret.key.old") != "OLD KEY" {
+			t.Errorf("no .old while the database is restored: %q", read("secret.key.old"))
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if read("secret.key") != "NEW KEY" || read("secret.key.old") != "OLD KEY" || read("tls/console.key") != "NEW TLS" {
-		t.Fatalf("after restore: %q %q %q", read("secret.key"), read("secret.key.old"), read("tls/console.key"))
+	if read("secret.key") != "NEW KEY" || read("tls/console.key") != "NEW TLS" {
+		t.Fatalf("after restore: %q %q", read("secret.key"), read("tls/console.key"))
+	}
+	if _, err := os.Stat(filepath.Join(dst, "secret.key.old")); !os.IsNotExist(err) {
+		t.Fatal("secret.key.old left after a good restore")
+	}
+}
+
+// The data directory itself may be a link (moved to another disk): the
+// restore writes into its real place.
+func TestRestoreLinkedDataDir(t *testing.T) {
+	b := rawBackup(t, [2]string{databaseName, "rows"}, [2]string{"files/secret.key", "NEW KEY"})
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "hostzit")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	if _, err := Restore(context.Background(), bytes.NewReader(b), "", link, func(context.Context, io.Reader) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(real, "secret.key")); string(got) != "NEW KEY" {
+		t.Fatalf("secret.key %q", got)
 	}
 }
 

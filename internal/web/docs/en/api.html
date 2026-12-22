@@ -34,6 +34,7 @@ GET    /api/v1/server/status
 GET    /api/v1/customers/{id}/sites     websites, certificates, PHP, WordPress (customers:read or read)
 GET    /api/v1/certificates             ?expiring_within_days=30 (1–365) — certificates of the whole server
 GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200) — event feed (read)</pre>
+<p><code>PUT /api/v1/customers/{id}/package</code> saves the change and applies the account and then every website. When only some websites could not be set up again, the answer is still 200 with the customer and <code>warnings</code> (a list of texts; those websites keep their old settings until the next save); 502 means the account itself could not be applied (the change is saved, the account shows as not ready).</p>
 
 <h2 id="monitoring">Monitoring (FullZit)</h2>
 <p>These calls only show what the panel has stored: they never look into the websites, never check for a new release over the network and show no disk paths.</p>
@@ -56,7 +57,7 @@ GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200)
  ],
  "next_after": 43, "has_more": false}</pre>
 <ul>
-  <li><code>cert.renew_failed</code>: a free certificate could not be issued (more than a day after the website was added) or is not renewed 10 days before it ends; <code>domain</code> and <code>reason</code>, one of <code>dns</code>, <code>caa</code>, <code>rate_limited</code>, <code>unauthorized</code>, <code>connection</code>, <code>timeout</code>, <code>other</code>, <code>unknown</code>. The error text of the certificate authority is not passed on; <code>last_renew_error</code> of the website has it.</li>
+  <li><code>cert.renew_failed</code>: a free certificate could not be issued (more than a day after the website was added) or is not renewed 10 days before it ends (only certificates HostZit gets and renews itself; an uploaded certificate that ends soon gives no event, only the administrator notice); <code>domain</code> and <code>reason</code>, one of <code>dns</code>, <code>caa</code>, <code>rate_limited</code>, <code>unauthorized</code>, <code>connection</code>, <code>timeout</code>, <code>other</code>, <code>unknown</code>. The error text of the certificate authority is not passed on; <code>last_renew_error</code> of the website has it.</li>
   <li><code>malware.found</code>: a malware scan found infected files in an account; only how many (<code>files</code>), never the files.</li>
   <li><code>service.down</code>: a service of the server (<code>nginx</code>, <code>mariadb</code>, <code>postgresql</code>, <code>pdns</code>, <code>ssh</code>) is not running.</li>
 </ul>

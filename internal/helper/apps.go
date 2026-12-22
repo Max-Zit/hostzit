@@ -106,11 +106,17 @@ func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 		// broken) stops its socket: every save brings it back
 		_ = h.systemctl(ctx, "reset-failed", pn+".socket", pn+".service")
 		if slices.Contains(changed, pn+".socket") {
-			_ = h.systemctl(ctx, "restart", pn+".socket")
+			// a restart of the socket while its forwarder runs removes the
+			// socket file and the start is refused ("socket service already
+			// active"): the application would answer 502 until the next
+			// save. The forwarder (it holds only open connections) stops
+			// first; the next connection starts it with the new unit.
+			_ = h.systemctl(ctx, "stop", pn+".service", pn+".socket")
+			_ = h.systemctl(ctx, "start", pn+".socket")
 		} else {
 			_ = h.systemctl(ctx, "start", pn+".socket")
 		}
-		if slices.Contains(changed, pn+".service") {
+		if slices.Contains(changed, pn+".service") && !slices.Contains(changed, pn+".socket") {
 			// a running forwarder picks up its new unit; an idle one
 			// starts with the next connection
 			_ = h.systemctl(ctx, "try-restart", pn+".service")

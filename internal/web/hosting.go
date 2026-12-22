@@ -200,6 +200,50 @@ func (s *Server) accountFor(ctx context.Context, c *store.Customer) (hosting.Acc
 // applyCustomer brings the system account in line with the database.
 func (s *Server) applyCustomer(ctx context.Context, by string, c *store.Customer) error {
 	defer s.lockCustomer(c.ID)()
+	return s.applyCustomerLocked(ctx, by, c)
+}
+
+// applyPackageChange applies a customer's (new) package: the account, then
+// every website (the upload size is in each site's configuration). The
+// customer is read again under its lock, so a change made after the caller
+// read it (a suspension, another package) is never undone with an older
+// copy; nothing is applied when the customer is gone, terminated or no
+// longer on package pkg (applied false). err is a failed account apply;
+// websites that failed are listed in siteErrs, the others are applied.
+func (s *Server) applyPackageChange(ctx context.Context, by string, id, pkg int64) (c *store.Customer, applied bool, siteErrs []error, err error) {
+	unlock := s.lockCustomer(id)
+	c, err = s.store.CustomerByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		unlock()
+		return nil, false, nil, nil
+	}
+	if err != nil {
+		unlock()
+		return nil, false, nil, err
+	}
+	if c.Status == store.StatusTerminated || c.PackageID != pkg {
+		unlock()
+		return c, false, nil, nil
+	}
+	err = s.applyCustomerLocked(ctx, by, c)
+	unlock()
+	if err != nil {
+		return c, true, nil, err
+	}
+	sites, err := s.store.Sites(ctx, c.ID)
+	if err != nil {
+		return c, true, nil, err
+	}
+	for _, x := range sites {
+		if err := s.applySite(ctx, by, x, false); err != nil {
+			siteErrs = append(siteErrs, fmt.Errorf("%s: %w", x.Domain, err))
+		}
+	}
+	return c, true, siteErrs, nil
+}
+
+// applyCustomerLocked is applyCustomer for a caller that holds lockCustomer.
+func (s *Server) applyCustomerLocked(ctx context.Context, by string, c *store.Customer) error {
 	a, _, err := s.accountFor(ctx, c)
 	if err != nil {
 		return err
@@ -523,6 +567,11 @@ func (s *Server) deleteAccount(ctx context.Context, by string, c *store.Customer
 
 // runJob runs work in the background and records it as a job.
 func (s *Server) runJob(kind string, customerID *int64, detail string, fn func(ctx context.Context) error) (*store.Job, error) {
+	return s.runJobFor(kind, customerID, detail, helper.OpTimeout(kind), fn)
+}
+
+// runJobFor is runJob with its own time limit (a job over many customers).
+func (s *Server) runJobFor(kind string, customerID *int64, detail string, limit time.Duration, fn func(ctx context.Context) error) (*store.Job, error) {
 	j, err := s.store.CreateJob(context.Background(), kind, customerID, detail)
 	if err != nil {
 		return nil, err
@@ -530,7 +579,7 @@ func (s *Server) runJob(kind string, customerID *int64, detail string, fn func(c
 	s.jobs.Add(1)
 	go func() {
 		defer s.jobs.Done()
-		timeout := helper.OpTimeout(kind)
+		timeout := limit
 		if s.jobTimeout > 0 {
 			timeout = s.jobTimeout
 		}
@@ -739,22 +788,19 @@ func (s *Server) folderUsedBy(ctx context.Context, x *store.Site) (string, error
 	return "", nil
 }
 
-// applyCustomerAndSites applies an account and then each of its websites:
-// after a package change, whose upload size is part of every site's web
-// server configuration.
-func (s *Server) applyCustomerAndSites(ctx context.Context, by string, c *store.Customer) error {
-	if err := s.applyCustomer(ctx, by, c); err != nil {
-		return err
-	}
-	sites, err := s.store.Sites(ctx, c.ID)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, x := range sites {
-		if err := s.applySite(ctx, by, x, false); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", x.Domain, err))
+// siteErrList joins website errors for a message (at most 5, each short).
+func siteErrList(errs []error) string {
+	var l []string
+	for i, e := range errs {
+		if i == 5 {
+			l = append(l, fmt.Sprintf("… (%d more)", len(errs)-5))
+			break
 		}
+		m := e.Error()
+		if len(m) > 160 {
+			m = m[:160] + "…"
+		}
+		l = append(l, m)
 	}
-	return errors.Join(errs...)
+	return strings.Join(l, "; ")
 }
