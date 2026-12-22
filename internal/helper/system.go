@@ -387,7 +387,9 @@ func (h *Helper) register() {
 }
 
 // modsecConf turns the recommended ModSecurity settings into blocking mode
-// with the OWASP Core Rule Set and its WordPress exclusions.
+// with the OWASP Core Rule Set and its WordPress exclusions. The base
+// settings follow modsecurity.conf-recommended of the ModSecurity project
+// (Apache-2.0), see THIRD_PARTY_LICENSES.md.
 const modsecConf = `# HostZit (generated, do not edit)
 SecRuleEngine On
 SecRequestBodyAccess On

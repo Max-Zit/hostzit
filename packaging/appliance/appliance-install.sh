@@ -25,6 +25,7 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 # packages of this installation.
 mkdir -p /usr/share/doc/hostzit-appliance
 install -m 0644 SOURCE-CODE.txt /usr/share/doc/hostzit-appliance/SOURCE-CODE.txt
+[ -f WP-CLI-LICENSE.txt ] && install -m 0644 WP-CLI-LICENSE.txt /usr/share/doc/hostzit-appliance/WP-CLI-LICENSE.txt
 dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/doc/hostzit-appliance/debian-packages.txt
 # The administrator chooses its own password at the first sign-in.
 chage -d 0 hzadmin

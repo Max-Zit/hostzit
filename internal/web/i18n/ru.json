@@ -1253,6 +1253,7 @@
   "Will be refused:": "Будут отклонены:",
   "Will be the only ones allowed:": "Будут единственными разрешёнными:",
   "With EmailZit linked, website mail goes through EmailZit.": "Если EmailZit связан, почта сайтов идёт через EmailZit.",
+  "With Let's Encrypt you accept its Subscriber Agreement:": "Выбирая Let's Encrypt, вы принимаете его соглашение подписчика (Subscriber Agreement):",
   "With a package (its slug in EmailZit), a cPanel import also moves the mailboxes, mail and forwarders to EmailZit.": "С пакетом (его кодом в EmailZit) импорт из cPanel переносит в EmailZit также почтовые ящики, письма и пересылки.",
   "With four-eyes approval on (Settings → Sign-in and security), deleting or terminating customers and deleting packages wait here until a second administrator approves.": "При включённом одобрении «в четыре глаза» (Настройки → Вход и безопасность) удаление или расторжение клиентов и удаление тарифов ждут здесь, пока их не одобрит второй администратор.",
   "Without the passphrase a backup cannot be restored. Keep it outside this server.": "Без парольной фразы резервную копию нельзя восстановить. Храните её вне этого сервера.",
