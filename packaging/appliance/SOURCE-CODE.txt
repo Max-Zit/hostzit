@@ -11,9 +11,16 @@ Its complete source code, for every release, is at
 
     https://github.com/Max-Zit/hostzit   (tag v<version>)
 
-The licenses of the libraries and fonts built into HostZit are listed in
+The licenses of the libraries and icons built into HostZit are listed in
 THIRD_PARTY_LICENSES.md in that repository (and in
 /usr/share/doc/hostzit/ on the appliance).
+
+WP-CLI
+------
+/usr/local/bin/wp is the unmodified WP-CLI release (wp-cli.phar, the version
+pinned in install.sh) from https://github.com/wp-cli/wp-cli, under the MIT
+License: /usr/share/doc/hostzit-appliance/WP-CLI-LICENSE.txt. The licenses
+of the packages bundled inside the phar are part of the phar itself.
 
 Debian GNU/Linux
 ----------------

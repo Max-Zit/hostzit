@@ -67,7 +67,7 @@
     <option value="letsencrypt" {{if eq $h.ACME "letsencrypt"}}selected{{end}}>Let's Encrypt</option>
     <option value="letsencrypt-staging" {{if eq $h.ACME "letsencrypt-staging"}}selected{{end}}>Let's Encrypt — {{.T "staging (tests, not trusted by browsers)"}}</option>
     <option value="custom" {{if $custom}}selected{{end}}>{{.T "Other ACME directory"}}</option>
-  </select></label>
+  </select><small>{{.T "With Let's Encrypt you accept its Subscriber Agreement:"}} <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">letsencrypt.org/repository</a></small></label>
   <div class="cols">
     <label>{{.T "ACME directory address"}} <small>{{.T "only for other"}}</small><input name="acme_url" value="{{if $custom}}{{$h.ACME}}{{end}}" placeholder="https://…/directory" spellcheck="false" class="mono"></label>
     <label>{{.T "Contact e-mail for the certificate authority"}}<input type="email" name="acme_email" value="{{$h.ACMEEmail}}"></label>

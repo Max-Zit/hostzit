@@ -1253,6 +1253,7 @@
   "Will be refused:": "Serão recusados:",
   "Will be the only ones allowed:": "Serão os únicos permitidos:",
   "With EmailZit linked, website mail goes through EmailZit.": "Com o EmailZit ligado, o e-mail dos sites passa pelo EmailZit.",
+  "With Let's Encrypt you accept its Subscriber Agreement:": "Ao usar o Let's Encrypt, aceita o seu Acordo de Subscritor (Subscriber Agreement):",
   "With a package (its slug in EmailZit), a cPanel import also moves the mailboxes, mail and forwarders to EmailZit.": "Com um pacote (o seu identificador no EmailZit), uma importação do cPanel também move as caixas de correio, o correio e os reencaminhamentos para o EmailZit.",
   "With four-eyes approval on (Settings → Sign-in and security), deleting or terminating customers and deleting packages wait here until a second administrator approves.": "Com a aprovação a quatro olhos ativa (Definições → Início de sessão e segurança), a eliminação ou cessação de clientes e a eliminação de pacotes aguardam aqui até um segundo administrador aprovar.",
   "Without the passphrase a backup cannot be restored. Keep it outside this server.": "Sem a frase-passe uma cópia não pode ser restaurada. Guarde-a fora deste servidor.",

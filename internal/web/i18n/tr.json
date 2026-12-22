@@ -1253,6 +1253,7 @@
   "Will be refused:": "Reddedilecek:",
   "Will be the only ones allowed:": "Yalnızca bunlara izin verilecek:",
   "With EmailZit linked, website mail goes through EmailZit.": "EmailZit bağlıyken site e-postaları EmailZit üzerinden gider.",
+  "With Let's Encrypt you accept its Subscriber Agreement:": "Let's Encrypt'i kullanarak onun Abone Sözleşmesini (Subscriber Agreement) kabul etmiş olursunuz:",
   "With a package (its slug in EmailZit), a cPanel import also moves the mailboxes, mail and forwarders to EmailZit.": "Bir paketle (EmailZit'teki kısa adı), cPanel içe aktarma posta kutularını, postaları ve yönlendirmeleri de EmailZit'e taşır.",
   "With four-eyes approval on (Settings → Sign-in and security), deleting or terminating customers and deleting packages wait here until a second administrator approves.": "Dört göz onayı açıkken (Ayarlar → Giriş ve güvenlik), müşterilerin silinmesi veya sonlandırılması ve paketlerin silinmesi ikinci bir yönetici onaylayana kadar burada bekler.",
   "Without the passphrase a backup cannot be restored. Keep it outside this server.": "Yedek parolası olmadan bir yedek geri yüklenemez. Bu sunucunun dışında saklayın.",

@@ -189,9 +189,12 @@ func (s *Server) checkNotices(ctx context.Context) {
 	for _, x := range sites {
 		if x.CertStatus == "failed" && x.CertTriedAt != nil && s.now().Sub(x.CreatedAt) > 24*time.Hour {
 			c, _ := s.store.CustomerByID(ctx, x.CustomerID)
+			s.certEvent(ctx, x, c)
 			s.notify(ctx, "cert:"+x.Domain, c, "No certificate for "+x.Domain, "The website "+x.Domain+" has no HTTPS certificate yet:\n"+x.CertError+"\n\nCheck that the domain points to this server.\n")
 		}
 		if x.CertStatus == "ok" && x.CertNotAfter != nil && x.CertNotAfter.Sub(s.now()) < 10*24*time.Hour {
+			c, _ := s.store.CustomerByID(ctx, x.CustomerID)
+			s.certEvent(ctx, x, c)
 			s.notify(ctx, "certexp:"+x.Domain, nil, "Certificate of "+x.Domain+" expires soon", "The certificate of "+x.Domain+" expires on "+x.CertNotAfter.Format("2006-01-02")+" and could not be renewed.\n")
 		}
 	}
@@ -328,6 +331,7 @@ func (s *Server) checkServer(ctx context.Context) {
 			if v, known := in.Programs[name]; known && v == "" {
 				continue // not installed
 			}
+			s.serviceEvent(ctx, name)
 			s.notify(ctx, "service:"+name, nil, "Service "+name+" is not running", "The service "+name+" on this HostZit server is "+st+".\nSee Server in the admin panel; websites, mail or DNS may be affected.\n")
 		}
 		for _, d := range in.Disks {

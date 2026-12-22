@@ -1253,6 +1253,7 @@
   "Will be refused:": "Budou odmítnuty:",
   "Will be the only ones allowed:": "Budou jediné povolené:",
   "With EmailZit linked, website mail goes through EmailZit.": "S propojeným EmailZit jdou e-maily webů přes EmailZit.",
+  "With Let's Encrypt you accept its Subscriber Agreement:": "Volbou Let's Encrypt přijímáte jeho smlouvu s předplatitelem (Subscriber Agreement):",
   "With a package (its slug in EmailZit), a cPanel import also moves the mailboxes, mail and forwarders to EmailZit.": "S balíčkem (jeho označením v EmailZit) přenese import z cPanelu do EmailZit i schránky, poštu a přesměrování.",
   "With four-eyes approval on (Settings → Sign-in and security), deleting or terminating customers and deleting packages wait here until a second administrator approves.": "Při zapnutém schvalování čtyřma očima (Nastavení → Přihlášení a zabezpečení) čeká smazání nebo ukončení zákazníků a smazání balíčků zde, dokud ho neschválí druhý administrátor.",
   "Without the passphrase a backup cannot be restored. Keep it outside this server.": "Bez hesla zálohy nelze zálohu obnovit. Uchovávejte ho mimo tento server.",

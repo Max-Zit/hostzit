@@ -1253,6 +1253,7 @@
   "Will be refused:": "拒否されます：",
   "Will be the only ones allowed:": "これらだけが許可されます：",
   "With EmailZit linked, website mail goes through EmailZit.": "EmailZit を連携すると、サイトのメールは EmailZit を通ります。",
+  "With Let's Encrypt you accept its Subscriber Agreement:": "Let's Encrypt を使うと、その加入者契約（Subscriber Agreement）に同意したことになります:",
   "With a package (its slug in EmailZit), a cPanel import also moves the mailboxes, mail and forwarders to EmailZit.": "パッケージ (EmailZit でのスラッグ) を指定すると、cPanel インポートでメールボックス、メール、転送も EmailZit に移します。",
   "With four-eyes approval on (Settings → Sign-in and security), deleting or terminating customers and deleting packages wait here until a second administrator approves.": "4 つの目による承認がオン（設定 → サインインとセキュリティ）の場合、顧客の削除・解約とパッケージの削除は、別の管理者が承認するまでここで待機します。",
   "Without the passphrase a backup cannot be restored. Keep it outside this server.": "パスフレーズがないとバックアップを復元できません。このサーバーの外に保管してください。",

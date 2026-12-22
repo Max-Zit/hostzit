@@ -1253,6 +1253,7 @@
   "Will be refused:": "将被拒绝：",
   "Will be the only ones allowed:": "将是唯一允许的：",
   "With EmailZit linked, website mail goes through EmailZit.": "关联 EmailZit 后，网站邮件通过 EmailZit 发送。",
+  "With Let's Encrypt you accept its Subscriber Agreement:": "使用 Let's Encrypt 即表示您接受其订户协议（Subscriber Agreement）：",
   "With a package (its slug in EmailZit), a cPanel import also moves the mailboxes, mail and forwarders to EmailZit.": "指定套餐（其在 EmailZit 中的标识）后，cPanel 导入还会把邮箱、邮件和转发迁移到 EmailZit。",
   "With four-eyes approval on (Settings → Sign-in and security), deleting or terminating customers and deleting packages wait here until a second administrator approves.": "开启四眼批准后（设置 → 登录与安全），删除或终止客户以及删除套餐会在此等待，直到第二位管理员批准。",
   "Without the passphrase a backup cannot be restored. Keep it outside this server.": "没有口令就无法恢复备份。请将其保存在此服务器之外。",

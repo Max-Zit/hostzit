@@ -242,7 +242,10 @@ with EmailZit (section 11).
   `GET /customers/{id}/sites`, `GET /certificates?expiring_within_days=`. New
   tokens need a step-up (TOTP code, else password or a fresh sign-in);
   trusted API clients (single addresses) are never blocked for wrong tokens
-  but rate-limited.
+  but rate-limited. API 1.2 (0.14.0): `server {name, ipv4, ipv6}` (public
+  addresses only) in `/server/status`, `/zit/info` with a token and on every
+  site; `GET /events?after=&limit=` (scope `read`): cert.renew_failed,
+  malware.found, service.down, kept 30 days / 10 000 rows, no paths.
 
 ## 10. Version order (proposal)
 

@@ -49,6 +49,11 @@ wpv=$(sed -n 's/^WP_CLI_VERSION=//p' "$src/../install.sh")
 wps=$(sed -n 's/^WP_CLI_SHA512=//p' "$src/../install.sh")
 wget -q -O "$tmp/cd/hostzit/wp-cli.phar" "https://github.com/wp-cli/wp-cli/releases/download/v$wpv/wp-cli-$wpv.phar"
 echo "$wps  $tmp/cd/hostzit/wp-cli.phar" | sha512sum -c - >/dev/null || { echo "the WP-CLI download does not match its checksum" >&2; exit 1; }
+# Its license (MIT) of the same release, for /usr/share/doc/hostzit-appliance;
+# the licenses of the packages bundled in the phar are inside the phar.
+wget -q -O "$tmp/cd/hostzit/WP-CLI-LICENSE.txt" "https://raw.githubusercontent.com/wp-cli/wp-cli/v$wpv/LICENSE" ||
+    { echo "the WP-CLI license could not be downloaded" >&2; exit 1; }
+grep -q "Permission is hereby granted" "$tmp/cd/hostzit/WP-CLI-LICENSE.txt" || { echo "the WP-CLI license is not the expected MIT text" >&2; exit 1; }
 cp "$src/SOURCE-CODE.txt" "$tmp/cd/"
 cp "$src/preseed.cfg" "$tmp/preseed.cfg"
 if [ "${IMAGE:-0}" = 1 ]; then

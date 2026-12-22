@@ -38,6 +38,16 @@
 <h2 id="updates">Updates</h2>
 <p>Releases are signed by MaxZit. The server installs a release only if its signature and checksum match; the panel database is saved first. Websites keep running during an update. A change the panel is making at that moment (a website, the firewall, the network) is finished first: the root helper waits up to 20 seconds for it before it restarts, so an update never cuts one in half. Configuration files you changed (e.g. <code>/etc/logrotate.d/hostzit</code>) are kept. If an update stops half-way, Settings → Updates says so: run <code>dpkg --configure -a</code> as root.</p>
 <p id="update-banner">The panel looks for a new release <b>every 6 hours</b>, counted from the last check (automatic or the button on Settings → Updates, also one before a restart). It only downloads the signed release information of the chosen channel; the panel sends nothing about itself. When a newer version is out, administrators see a notice at the top of every page of the admin panel: <i>HostZit X is available (installed: Y)</i>, with <b>Install</b> (opens Settings → Updates, where you confirm the update as before; the notice itself installs nothing), <b>Release notes</b> and <b>×</b>. The × hides it for you for 5 days in every browser; a still newer version shows it again at once. Operators, viewers and customers never see it. The automatic check can be switched off on Settings → Updates; the button there still works.</p>
+<p id="update-rollback"><b>Going back after an update.</b> An update has no automatic rollback. Before it installs a release, the helper saves the panel database (<code>pg_dump</code>, plain SQL) to <code>/var/cache/hostzit/hostzit-db-before-VERSION.sql</code>, where VERSION is the release being installed (readable by root only). The customers' websites, files, mail and databases are not part of it and are not touched by going back; changes made in the panel after the update (new customers, websites, settings) are lost. To go back, as root:</p>
+<pre>systemctl stop hostzit-server
+runuser -u postgres -- dropdb hostzit
+runuser -u postgres -- createdb -O hostzit hostzit
+runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 -d hostzit &lt; /var/cache/hostzit/hostzit-db-before-VERSION.sql
+# the previous release from https://github.com/Max-Zit/hostzit/releases (amd64 or arm64), checked against its SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+apt-get install --allow-downgrades ./hostzit_OLDVERSION_amd64.deb
+systemctl restart hostzit-helper hostzit-server</pre>
+<p>Restore the database before you install the older package, so the older panel starts on its own database. The panel does not offer the older release itself (it only installs newer ones).</p>
 
 <h2 id="restore">Restore the panel</h2>
 <p>On a new server: install HostZit, stop <code>hostzit-server</code>, run as root <code>sh -c 'set -a; . /etc/hostzit/server.env; hostzit-server --restore FILE.hzb'</code> (the passphrase is asked; the whole file is checked before the database is replaced, and the restored key and certificates get the owner of the data directory), start the service, then use <b>Set up again</b> for each customer. The customers' files and databases come from their own backups.</p>

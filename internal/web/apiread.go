@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -65,6 +66,8 @@ type apiSite struct {
 	Ready       bool      `json:"ready"`
 	Error       string    `json:"error,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Server is this server (the same on every website of the answer).
+	Server apiServer `json:"server"`
 }
 
 // certIssuer names the CA of a certificate the panel requested.
@@ -141,11 +144,14 @@ func (s *Server) apiSites(w http.ResponseWriter, r *http.Request) {
 	for _, a := range apps {
 		kindOf[a.Name] = a.Kind
 	}
-	acme := s.hostingSettings(ctx).ACME
+	hs := s.hostingSettings(ctx)
+	acme, server := hs.ACME, toAPIServer(hs)
 	suspended := c.Status != store.StatusActive
 	items := []apiSite{}
 	for _, x := range list {
-		items = append(items, s.toAPISite(x, all, wpOf[x.ID], kindOf, acme, suspended))
+		o := s.toAPISite(x, all, wpOf[x.ID], kindOf, acme, suspended)
+		o.Server = server
+		items = append(items, o)
 	}
 	out["items"] = items
 	writeJSON(w, http.StatusOK, out)
@@ -308,4 +314,36 @@ func (s *Server) statusSummary(ctx context.Context, out map[string]any) {
 		pb["status"] = "ok"
 	}
 	out["panel_backup"] = pb
+}
+
+// apiServer is this server as the public sees it: its name and the
+// addresses the websites' A/AAAA records point to. Only public addresses
+// are shown (a private or NAT address is left out as null).
+type apiServer struct {
+	Name *string `json:"name"`
+	IPv4 *string `json:"ipv4"`
+	IPv6 *string `json:"ipv6"`
+}
+
+func toAPIServer(hs HostingSettings) apiServer {
+	var o apiServer
+	if hs.ServerName != "" {
+		n := hs.ServerName
+		o.Name = &n
+	}
+	o.IPv4, o.IPv6 = publicAddr(hs.IPv4, true), publicAddr(hs.IPv6, false)
+	return o
+}
+
+// sharedSpace is 100.64.0.0/10, the addresses of carrier-grade NAT.
+var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicAddr returns the address if it is a public one of the family.
+func publicAddr(v string, four bool) *string {
+	a, err := netip.ParseAddr(v)
+	if err != nil || a.Is4() != four || a.Is4In6() || !a.IsGlobalUnicast() || a.IsPrivate() || sharedSpace.Contains(a) {
+		return nil
+	}
+	s := a.String()
+	return &s
 }

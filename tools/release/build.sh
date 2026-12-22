@@ -15,9 +15,16 @@ for arch in amd64 arm64; do
     GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$V" -o "dist/$p-$V-linux-$arch" ./cmd/$p
   done
 done
-# Licenses of everything linked into the programs (fails on an unknown license).
-go run ./tools/licenses -out THIRD_PARTY_LICENSES.md "dist/hostzit-server-$V-linux-amd64" "dist/hostzit-helper-$V-linux-amd64"
-cp THIRD_PARTY_LICENSES.md "dist/THIRD_PARTY_LICENSES-$V.md"
+# Licenses of everything linked into the programs, amd64 and arm64 (fails on
+# an unknown license). A changed list stops the build: check the change,
+# commit THIRD_PARTY_LICENSES.md and build again.
+go run ./tools/licenses -out "dist/THIRD_PARTY_LICENSES-$V.md" "dist/hostzit-server-$V-linux-amd64" "dist/hostzit-helper-$V-linux-amd64" \
+  "dist/hostzit-server-$V-linux-arm64" "dist/hostzit-helper-$V-linux-arm64"
+if ! cmp -s "dist/THIRD_PARTY_LICENSES-$V.md" THIRD_PARTY_LICENSES.md; then
+  diff -u THIRD_PARTY_LICENSES.md "dist/THIRD_PARTY_LICENSES-$V.md" | head -40 || true
+  echo "THIRD_PARTY_LICENSES.md is out of date: check the change above, copy dist/THIRD_PARTY_LICENSES-$V.md over it, commit and build again" >&2
+  exit 1
+fi
 NFPM="go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0"
 for arch in amd64 arm64; do
   rm -rf bin/pkg && mkdir -p bin/pkg

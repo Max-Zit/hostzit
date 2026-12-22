@@ -1,4 +1,4 @@
-// WatchZit console: small progressive enhancements (the console works
+// HostZit panels: small progressive enhancements (the panels work
 // without JavaScript). No inline scripts: the CSP allows only this file.
 (function () {
   "use strict";
