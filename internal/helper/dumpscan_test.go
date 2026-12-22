@@ -43,8 +43,8 @@ func TestDumpDefiners(t *testing.T) {
 	// other spellings of the clause
 	for line, want := range map[string]dumpDefiner{
 		"CREATE DEFINER = 'root'@'localhost' VIEW v AS SELECT 1;": {"root", "localhost"},
-		"CREATE DEFINER=root@localhost VIEW v AS SELECT 1;":        {"root", "localhost"},
-		"/*!50017 definer=`ro``ot`@`%`*/":                          {"ro`ot", "%"},
+		"CREATE DEFINER=root@localhost VIEW v AS SELECT 1;":       {"root", "localhost"},
+		"/*!50017 definer=`ro``ot`@`%`*/":                         {"ro`ot", "%"},
 	} {
 		res, _ := dumpDefiners(strings.NewReader(line + "\n"))
 		if len(res.Definers) != 1 || res.Definers[0] != want {

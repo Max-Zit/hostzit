@@ -38,11 +38,29 @@ func TestApplyAppsProxy(t *testing.T) {
 		t.Error(s)
 	}
 	_ = read(t, root, "/etc/systemd/system/hz-app-shop-api.service")
-	for _, want := range []string{"systemctl enable hz-app-shop-api.service hz-appsock-shop-api.socket", "systemctl restart hz-appsock-shop-api.socket",
-		"systemctl try-restart hz-appsock-shop-api.service", "systemctl reset-failed hz-appsock-shop-api.socket hz-appsock-shop-api.service", "systemctl restart hz-app-shop-api.service"} {
+	// a changed socket: the forwarder stops with it (a socket restart while
+	// it runs would leave no socket file and a refused start), then the
+	// socket starts again
+	stop, start := fr.indexOf("systemctl stop hz-appsock-shop-api.service hz-appsock-shop-api.socket"), fr.indexOf("systemctl start hz-appsock-shop-api.socket")
+	if stop < 0 || start < stop || fr.has("systemctl restart hz-appsock-shop-api.socket") || fr.has("try-restart") {
+		t.Errorf("socket change: stop %d start %d in %v", stop, start, fr.calls)
+	}
+	for _, want := range []string{"systemctl enable hz-app-shop-api.service hz-appsock-shop-api.socket",
+		"systemctl reset-failed hz-appsock-shop-api.socket hz-appsock-shop-api.service", "systemctl restart hz-app-shop-api.service"} {
 		if !fr.has(want) {
 			t.Errorf("missing call %q in %v", want, fr.calls)
 		}
+	}
+	// only the forwarder changed: a running one restarts, the socket stays
+	_ = os.Remove(filepath.Join(root, "etc/systemd/system/hz-appsock-shop-api.service"))
+	fr.mu.Lock()
+	fr.calls = nil
+	fr.mu.Unlock()
+	if r := call(t, h, "account.apply", a); !r.OK {
+		t.Fatal(r.Error)
+	}
+	if !fr.has("systemctl try-restart hz-appsock-shop-api.service") || fr.has("systemctl stop hz-appsock") || !fr.has("systemctl start hz-appsock-shop-api.socket") {
+		t.Errorf("forwarder change: %v", fr.calls)
 	}
 
 	// suspended: everything of the application stops
@@ -81,4 +99,16 @@ func TestAppProxyUnitNames(t *testing.T) {
 	if !isAppUnit("hz-app-shop-web.service", "shop") || isAppUnit("hz-appsock-shop-api.service", "shop") {
 		t.Error("isAppUnit")
 	}
+}
+
+// indexOf: the position of the first call containing sub (-1: none).
+func (f *fakeRun) indexOf(sub string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, c := range f.calls {
+		if strings.Contains(c, sub) {
+			return i
+		}
+	}
+	return -1
 }
