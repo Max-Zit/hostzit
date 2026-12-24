@@ -294,6 +294,20 @@ with EmailZit (section 11).
   limited to the customers of one client (it then sees and writes nothing
   else). Customers open EmailZit from HostZit with a one-time link
   (`POST /api/v1/customers/{uuid}/sso`); each product signs in on its own.
+- The other direction, **"Sign in with HostZit"** (0.15): a customer on
+  EmailZit's sign-in page signs in here and comes back signed in. The client
+  is the paired link (client id = link id, client authentication = the
+  link's `hzt_` token on the API, redirect = the link's URL +
+  `/login/hostzit/callback`, derived, never from a request), so pairing
+  exchanges nothing new and hand-typed links get nothing. Authorization
+  code + PKCE S256 on the customer panel (`/signin/emailzit`, strict-cookie
+  re-open page with `b=1`), code 60 s, single use, bound to the link; the
+  answer of `POST /api/v1/link/emailzit/signin/token` is an ES256 assertion
+  (own key, `typ hostzit-signin+jwt`, 60 s) naming the shared customer UUID
+  and the link, never an e-mail address. Only for an active customer the
+  link serves (scope; for an "all" link the EmailZit that has the
+  customer). Separate from the old OIDC provider (`oidcprovider.go`).
+  Code in `internal/web/emailzitsignin.go`.
 - Same look, a product switcher in the header, same REST conventions
   (`/api/v1`, Bearer tokens `hzt_`/`ezt_`, JSON errors, cursor pagination, idempotency keys,
   jobs).
