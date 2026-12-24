@@ -55,10 +55,46 @@ const (
 	signinTyp          = "hostzit-signin+jwt"
 	signinCodeTTL      = time.Minute
 	signinAssertionTTL = time.Minute
-	// tokenSigninCode counts wrong codes per link (tokenLimiter), never
-	// per address and never toward the sign-in block.
+	// tokenSigninCode counts the failures of REAL codes (a known code of the
+	// link with a wrong PKCE verifier or redirect address) per link and
+	// customer (tokenLimiter), never per address and never toward the
+	// sign-in block. Unknown codes are not counted at all: see
+	// apiSigninToken.
 	tokenSigninCode = "signin code"
 )
+
+// signinUnknown counts the unknown codes a link sends, so the log gets at
+// most one line a minute per link (with the count since the last line).
+type signinUnknown struct {
+	mu   sync.Mutex
+	seen map[string]*signinUnknownCount // link id → count
+}
+
+type signinUnknownCount struct {
+	n      int
+	logged time.Time
+}
+
+var signinUnknownCodes = &signinUnknown{seen: map[string]*signinUnknownCount{}}
+
+// note counts one unknown code of a link and returns how many there were
+// since the last log line when a line is due now (0 = not yet).
+func (u *signinUnknown) note(link string, now time.Time) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	c := u.seen[link]
+	if c == nil {
+		c = &signinUnknownCount{}
+		u.seen[link] = c
+	}
+	c.n++
+	if now.Sub(c.logged) < time.Minute {
+		return 0
+	}
+	n := c.n
+	c.n, c.logged = 0, now
+	return n
+}
 
 // signinGrant is what a code stands for until EmailZit exchanges it.
 type signinGrant struct {
@@ -321,12 +357,6 @@ func (s *Server) apiSigninToken(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, "not_found", "this token belongs to no paired EmailZit link")
 		return
 	}
-	key := tokenSigninCode + " " + l.ID
-	if s.tokenFails.limited(key) {
-		w.Header().Set("Retry-After", "60")
-		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong codes, try again later")
-		return
-	}
 	var in struct {
 		Code        string `json:"code"`
 		Verifier    string `json:"code_verifier"`
@@ -337,13 +367,39 @@ func (s *Server) apiSigninToken(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", "send JSON: code, code_verifier, redirect_uri")
 		return
 	}
+	g := signinCodes.take(in.Code)
+	if g == nil || g.link != l.ID {
+		// An unknown, used, expired or foreign code locks nothing. Codes
+		// are 32 random bytes, so counting them protects nothing, and the
+		// former lock per link let one stranger with a started sign-in on
+		// EmailZit switch the sign-in off for every customer of the link
+		// (review of 2026-12-24). The caller is always the EmailZit
+		// server, so its address says nothing about who sent the code;
+		// EmailZit limits the returns per visitor address before it calls
+		// here. This side only logs.
+		if n := signinUnknownCodes.note(l.ID, s.now()); n > 0 {
+			s.log.Warn("Sign in with HostZit: unknown codes from an EmailZit link", "link", l.ID, "count", n)
+		}
+		apiError(w, http.StatusBadRequest, "invalid_grant", "the code is unknown, used, expired or not for this link")
+		return
+	}
+	// A real code (now used up): only the customer it was given to can
+	// make it fail, by crossing their own sign-ins, so failures count for
+	// that customer on this link alone and never shut the link for anyone
+	// else.
+	key := tokenSigninCode + " " + l.ID + " " + g.customer
+	if s.tokenFails.limited(key) {
+		w.Header().Set("Retry-After", "60")
+		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed sign-ins of this customer, try again later")
+		return
+	}
 	bad := func(msg string) {
 		s.tokenFails.fail(key)
+		s.log.Warn("Sign in with HostZit: a code failed its check", "link", l.ID, "reason", msg)
 		apiError(w, http.StatusBadRequest, "invalid_grant", msg)
 	}
-	g := signinCodes.take(in.Code)
-	if g == nil || g.link != l.ID || in.RedirectURI != g.redirect || g.redirect != signinRedirect(l) {
-		bad("the code is unknown, used, expired or not for this link")
+	if in.RedirectURI != g.redirect || g.redirect != signinRedirect(l) {
+		bad("the redirect address is not the link's")
 		return
 	}
 	sum := sha256.Sum256([]byte(in.Verifier))

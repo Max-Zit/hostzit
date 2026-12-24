@@ -320,7 +320,10 @@ with EmailZit (section 11).
   (own key, `typ hostzit-signin+jwt`, 60 s) naming the shared customer UUID
   and the link, never an e-mail address. Only for an active customer the
   link serves (scope; for an "all" link the EmailZit that has the
-  customer). Separate from the old OIDC provider (`oidcprovider.go`).
+  customer). Unknown codes lock nothing (only logged); failures of a real
+  code count per link and customer, so nobody can switch the sign-in off
+  for the other customers of a link. Separate from the old OIDC provider
+  (`oidcprovider.go`).
   Code in `internal/web/emailzitsignin.go`.
 - Same look, a product switcher in the header, same REST conventions
   (`/api/v1`, Bearer tokens `hzt_`/`ezt_`, JSON errors, cursor pagination, idempotency keys,
