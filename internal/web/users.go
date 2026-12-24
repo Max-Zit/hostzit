@@ -47,13 +47,31 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		Role:               r.FormValue("role"),
 		MustChangePassword: true,
 	}
+	// under four-eyes approval a new administrator starts as an operator
+	// until a second administrator approves the promotion: one
+	// administrator alone must not make a helper who then approves
+	ask := n.Role == store.RoleAdmin && s.fourEyes(r.Context())
+	if ask {
+		n.Role = store.RoleOperator
+	}
 	u, err := s.store.CreateUser(r.Context(), n)
 	if err != nil {
 		n.Password = ""
+		if ask {
+			n.Role = store.RoleAdmin
+		}
 		s.showUsers(w, r, http.StatusBadRequest, &usersData{Form: n}, storeErr(err))
 		return
 	}
 	s.audit(r, "user.create", "user:"+u.Username, "created user %q with role %s", u.Username, u.Role)
+	if ask {
+		if _, err := s.requestUserAdmin(r, u); err != nil {
+			s.redirectErr(w, r, "/users/"+strconv.FormatInt(u.ID, 10), storeErr(err))
+			return
+		}
+		s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "User created as an operator. Making them an administrator waits for a second administrator under Approvals.")
+		return
+	}
 	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "User created. Give them the password; they must change it and set up two-factor sign-in at the first sign-in.")
 }
 
@@ -106,6 +124,13 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	if u.ID == userFrom(r).ID {
 		disabled = false
 	}
+	// a new active administrator (promoted, or a disabled one enabled
+	// again) waits for a second administrator under four-eyes approval;
+	// the rest is saved now
+	ask := role == store.RoleAdmin && !disabled && (!u.IsAdmin() || u.Disabled) && s.fourEyes(r.Context())
+	if ask {
+		role, disabled = u.Role, u.Disabled
+	}
 	if err := s.store.UpdateUser(r.Context(), u.ID, r.FormValue("display_name"), role, disabled); err != nil {
 		s.showUser(w, r, http.StatusBadRequest, u, storeErr(err))
 		return
@@ -115,6 +140,14 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "user.update", "user:"+u.Username, "role %s, disabled %v", role, disabled)
+	if ask {
+		if _, err := s.requestUserAdmin(r, u); err != nil && !errors.Is(err, store.ErrApprovalPending) {
+			s.redirectErr(w, r, "/users/"+strconv.FormatInt(u.ID, 10), storeErr(err))
+			return
+		}
+		s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Saved. Making the user an administrator waits for a second administrator under Approvals.")
+		return
+	}
 	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Saved.")
 }
 
@@ -284,4 +317,11 @@ type userTable struct {
 
 func init() {
 	funcs["userTable"] = func(p *Page, us []*store.User) userTable { return userTable{P: p, Users: us} }
+}
+
+// requestUserAdmin asks a second administrator to make u an active
+// administrator (four-eyes approval).
+func (s *Server) requestUserAdmin(r *http.Request, u *store.User) (*store.Approval, error) {
+	return s.requestApproval(r, actionUserAdmin, "user:"+u.Username, "Make "+u.Username+" an administrator",
+		map[string]string{"user": strconv.FormatInt(u.ID, 10)})
 }

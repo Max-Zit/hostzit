@@ -202,3 +202,84 @@ func TestCustomerDeleteJob(t *testing.T) {
 		}
 	}
 }
+
+// Under four-eyes approval a new administrator (created, promoted) waits
+// for a second administrator; saving "four-eyes off" again while one
+// request waits saves the rest and keeps one request.
+func TestFourEyesNewAdmin(t *testing.T) {
+	e, a, _, _ := logicEnv(t)
+	ctx := context.Background()
+	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
+	sec := url.Values{"session_hours": {"8"}, "idle_minutes": {"30"}, "max_attempts": {"5"}, "window_minutes": {"15"}, "block_minutes": {"30"}, "four_eyes": {"on"}}
+	a.ok("/settings/security", sec)
+
+	a.ok("/users", url.Values{"username": {"helper1"}, "password": {"helper1 password 1"}, "role": {"admin"}})
+	h1 := userNamed(t, e, "helper1")
+	if h1.Role != store.RoleOperator {
+		t.Fatalf("created as %+v", h1)
+	}
+	a.ok("/users", url.Values{"username": {"op1"}, "password": {"op1 password 123"}, "role": {"operator"}})
+	op := userNamed(t, e, "op1")
+	a.ok("/users/"+itoa(op.ID), url.Values{"display_name": {"Op"}, "role": {"admin"}, "email": {""}})
+	op = userNamed(t, e, "op1")
+	if op.Role != store.RoleOperator || op.DisplayName != "Op" {
+		t.Fatalf("promoted alone: %+v", op)
+	}
+	list, _ := e.st.Approvals(ctx)
+	n := 0
+	for _, x := range list {
+		if x.Action == actionUserAdmin && x.Status == "pending" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("approvals %+v", list)
+	}
+
+	// four-eyes off twice: one request, the second save goes through
+	sec.Del("four_eyes")
+	a.ok("/settings/security", sec)
+	sec.Set("session_hours", "9")
+	a.ok("/settings/security", sec)
+	if got := e.srv.security(ctx); got.SessionHours != 9 || !got.FourEyes {
+		t.Fatalf("security %+v", got)
+	}
+	list, _ = e.st.Approvals(ctx)
+	n = 0
+	for _, x := range list {
+		if x.Action == actionFourEyesOff && x.Status == "pending" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d four-eyes-off requests", n)
+	}
+
+	// the second administrator approves: op1 becomes an administrator
+	b := e.client(e.admin.URL)
+	b.ok("/login", url.Values{"username": {"second"}, "password": {"second admin pw 1"}})
+	b.ok("/account/password", url.Values{"current": {"second admin pw 1"}, "password": {"second admin pw 2"}, "password2": {"second admin pw 2"}})
+	for _, x := range list {
+		if x.Action == actionUserAdmin && x.Target == "user:op1" {
+			b.ok("/approvals/"+itoa(x.ID)+"/approve", url.Values{})
+		}
+	}
+	if op = userNamed(t, e, "op1"); op.Role != store.RoleAdmin || op.Disabled {
+		t.Fatalf("after approval: %+v", op)
+	}
+}
+
+func userNamed(t *testing.T, e *env, name string) *store.User {
+	t.Helper()
+	us, err := e.st.Users(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range us {
+		if u.Username == name {
+			return u
+		}
+	}
+	t.Fatalf("no user %s", name)
+	return nil
+}
