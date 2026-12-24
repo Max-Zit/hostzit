@@ -39,6 +39,12 @@ func TestFilterDumpObjects(t *testing.T) {
 			[]string{"trigger posts_words", "view post titles", "procedure count`posts"},
 			[]string{"CREATE TABLE `posts`", "'A view is CREATE VIEW v AS SELECT ... in SQL'", "/*M!999999\\- enable the sandbox mode */", "commit;"},
 			[]string{"TRIGGER `posts_words`", "CREATE VIEW `post titles`", "PROCEDURE `count``posts`(", "\nDELIMITER ;;\n"}},
+		// a real mariadb-dump 11.8.9 (Debian 13) of objects made without
+		// quotes: the trigger's name is written bare, as it was created
+		{"testdata/dump-mariadb-11.8-names.sql",
+			[]string{"trigger tr_t", "view v_t", "event e_x", "procedure p_x"},
+			[]string{"CREATE TABLE `t`", "CREATE TABLE `log`", "(3,'c');", "-- Dump completed"},
+			[]string{"TRIGGER tr_t", "VIEW `v_t` AS", "EVENT `e_x` ON", "PROCEDURE `p_x`(", "\nDELIMITER ;;\n"}},
 	} {
 		in, err := os.ReadFile(c.file)
 		if err != nil {
@@ -124,5 +130,32 @@ func TestFilterDumpObjectsLongLines(t *testing.T) {
 	}
 	if out.String() != "CREATE TABLE `t` (`a` longtext);\n"+long+long {
 		t.Fatalf("the long lines changed (%d bytes)", out.Len())
+	}
+}
+
+// A trigger's name as mariadb-dump writes it: quoted, bare, or with its
+// database (as the CREATE TRIGGER had it).
+func TestClassifyBlockTriggerNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"`tr`":           "tr",
+		"tr_x":           "tr_x",
+		"`shop`.`tr`":    "shop.tr",
+		"shop.tr_y":      "shop.tr_y",
+		"`odd``name`":    "odd`name",
+		"`shop`.tr_bare": "shop.tr_bare",
+	} {
+		lines := [][]byte{[]byte("DELIMITER ;;\n"),
+			[]byte("/*!50003 CREATE*/ /*!50017 DEFINER=`u`@`localhost`*/ /*!50003 TRIGGER " + name + " BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1 */;;\n"),
+			[]byte("DELIMITER ;\n")}
+		objs, ok := classifyBlock(lines)
+		if !ok || len(objs) != 1 {
+			t.Fatalf("%s: not left out", name)
+		}
+		var f dumpFilter
+		f.seen = map[dumpObject]bool{}
+		f.add(objs[0].Kind, objs[0].Name)
+		if got := f.out[0].Name; got != want {
+			t.Errorf("%s: name %q, want %q", name, got, want)
+		}
 	}
 }

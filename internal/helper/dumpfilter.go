@@ -57,6 +57,11 @@ const (
 const (
 	dfName  = "(`(?:[^`]|``)+`)"
 	dfOwner = "`(?:[^`]|``)*`@`(?:[^`]|``)*`"
+	// the name of a trigger, routine or event: mariadb-dump writes a
+	// trigger's name as its CREATE had it (SHOW CREATE TRIGGER), so it may
+	// be bare (tr_orders) or name its database (`shop`.`tr_orders`)
+	dfIdent   = "(?:`(?:[^`]|``)+`|[A-Za-z0-9_$]+)"
+	dfObjName = "(" + dfIdent + ")(?:\\.(" + dfIdent + "))?"
 )
 
 var (
@@ -66,7 +71,7 @@ var (
 	dfStandIn    = regexp.MustCompile(`^/\*!50001 CREATE (?:VIEW|TABLE) ` + dfName + `[ (]`)
 	// the CREATE of a trigger, routine or event with its owner, in the
 	// forms of mariadb-dump and mysqldump
-	dfObject    = regexp.MustCompile(`^(?:CREATE DEFINER=` + dfOwner + ` +|/\*!50003 CREATE\*/ /\*!500(?:17|20) DEFINER=` + dfOwner + `\*/ /\*!50003 |/\*!50106 CREATE\*/ /\*!50117 DEFINER=` + dfOwner + `\*/ /\*!50106 )(?:(?:NOT +)?AGGREGATE +)?(TRIGGER|PROCEDURE|FUNCTION|EVENT) +` + dfName)
+	dfObject    = regexp.MustCompile(`^(?:CREATE DEFINER=` + dfOwner + ` +|/\*!50003 CREATE\*/ /\*!500(?:17|20) DEFINER=` + dfOwner + `\*/ /\*!50003 |/\*!50106 CREATE\*/ /\*!50117 DEFINER=` + dfOwner + `\*/ /\*!50106 )(?:(?:NOT +)?AGGREGATE +)?(TRIGGER|PROCEDURE|FUNCTION|EVENT) +` + dfObjName + `(?:[\s(]|$)`)
 	dfSet       = regexp.MustCompile(`^/\*!5\d{4} SET `)
 	dfDropEvent = regexp.MustCompile(`^/\*!50106 DROP EVENT IF EXISTS ` + dfName + ` \*/ *;;$`)
 )
@@ -322,7 +327,11 @@ func classifyBlock(lines [][]byte) ([]dumpObject, bool) {
 		}
 		switch m := dfObject.FindStringSubmatch(head); {
 		case m != nil:
-			objs = append(objs, dumpObject{strings.ToLower(m[1]), m[2]})
+			name := m[2]
+			if m[3] != "" {
+				name = dfUnquote(m[2]) + "." + dfUnquote(m[3])
+			}
+			objs = append(objs, dumpObject{strings.ToLower(m[1]), name})
 		case dfSet.MatchString(s) && !definerWordRE.MatchString(s) && !strings.Contains(strings.TrimRight(dfTrim([]byte(s)), " \t;"), "\n"):
 		case dfDropEvent.MatchString(dfTrim([]byte(s))):
 		default:
