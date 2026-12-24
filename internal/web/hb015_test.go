@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/max-zit/hostzit/internal/store"
 )
@@ -333,5 +334,48 @@ func TestEmailZitLinkTokenOwner(t *testing.T) {
 	}
 	if until, _ := e.st.BlockedUntil(ctx, "192.0.2.50"); until.IsZero() {
 		t.Fatal("guessed tokens no longer block")
+	}
+}
+
+// R-N2: every address gets its own message; when nothing reached anyone
+// the day's key is released and the next check tries again.
+func TestNoticePerRecipient(t *testing.T) {
+	e, _, c, _ := logicEnv(t)
+	ctx := context.Background()
+	if err := e.st.SetSetting(ctx, settingMail, MailSettings{Host: "smtp.example.test", Port: 587, Security: "starttls", From: "panel@example.test",
+		Admins: []string{"a@example.test", "b@example.test"}, Customer: true}); err != nil {
+		t.Fatal(err)
+	}
+	c.Email = "gone@example.test"
+	var mu sync.Mutex
+	var sent []string
+	refuse := map[string]bool{"a@example.test": true, "gone@example.test": true}
+	e.srv.mailHook = func(_ context.Context, to []string, _, _ string) error {
+		if len(to) != 1 {
+			t.Errorf("one message for %v", to)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if refuse[to[0]] {
+			return errors.New("550 no such user")
+		}
+		sent = append(sent, to[0])
+		return nil
+	}
+	e.srv.notify(ctx, "disk:shop", c, "Disk", "full")
+	if len(sent) != 1 || sent[0] != "b@example.test" {
+		t.Fatalf("sent %v", sent)
+	}
+	if e.st.NoticeDue(ctx, "disk:shop", 24*time.Hour) {
+		t.Fatal("a delivered notice was released")
+	}
+	// nobody reachable: released, the next run tries again
+	refuse["b@example.test"] = true
+	e.srv.notify(ctx, "cert:shop.example.com", c, "Cert", "none")
+	sent = nil
+	delete(refuse, "b@example.test")
+	e.srv.notify(ctx, "cert:shop.example.com", c, "Cert", "none")
+	if len(sent) != 1 {
+		t.Fatalf("not retried: %v", sent)
 	}
 }

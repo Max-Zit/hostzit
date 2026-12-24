@@ -63,7 +63,15 @@ type webhookPayload struct {
 // sendChannels delivers a notice to the webhook and Telegram; the errors of
 // both are joined.
 func (s *Server) sendChannels(ctx context.Context, key, customer, subject, body string) error {
+	_, err := s.sendChannelsCount(ctx, key, customer, subject, body)
+	return err
+}
+
+// sendChannelsCount is sendChannels that also tells how many channels
+// took the notice.
+func (s *Server) sendChannelsCount(ctx context.Context, key, customer, subject, body string) (int, error) {
 	ch := s.channelSettings(ctx)
+	sent := 0
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	hc := &http.Client{Timeout: 20 * time.Second}
@@ -74,6 +82,8 @@ func (s *Server) sendChannels(ctx context.Context, key, customer, subject, body 
 		b, _ := json.Marshal(p)
 		if err := post(ctx, hc, ch.Webhook, "application/json", b); err != nil {
 			errs = append(errs, fmt.Errorf("webhook: %w", err))
+		} else {
+			sent++
 		}
 	}
 	if ch.TelegramToken != "" && ch.TelegramChat != "" {
@@ -96,9 +106,11 @@ func (s *Server) sendChannels(ctx context.Context, key, customer, subject, body 
 				err = ue.Err
 			}
 			errs = append(errs, fmt.Errorf("telegram: %w", err))
+		} else {
+			sent++
 		}
 	}
-	return errors.Join(errs...)
+	return sent, errors.Join(errs...)
 }
 
 func post(ctx context.Context, hc *http.Client, u, ctype string, body []byte) error {

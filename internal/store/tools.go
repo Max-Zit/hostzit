@@ -134,3 +134,10 @@ func (s *Store) NoticeDue(ctx context.Context, key string, period time.Duration)
 	tag, err := s.db.Exec(ctx, `INSERT INTO notices(key, sent_at) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET sent_at=$2 WHERE notices.sent_at < $3`, key, s.now(), s.now().Add(-period))
 	return err == nil && tag.RowsAffected() == 1
 }
+
+// ReleaseNotice forgets that a notice was sent (nothing reached anyone), so
+// the next check tries again instead of waiting a day.
+func (s *Store) ReleaseNotice(ctx context.Context, key string) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM notices WHERE key=$1`, key)
+	return err
+}

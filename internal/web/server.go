@@ -102,6 +102,8 @@ type Server struct {
 	connectGuard connectGuard
 	// connectPending keeps the checked CONNECT requests of open pages
 	connectPending connectPending
+	// mailHook replaces the SMTP delivery of sendMail (tests)
+	mailHook func(ctx context.Context, to []string, subject, body string) error
 }
 
 // New creates the server.
