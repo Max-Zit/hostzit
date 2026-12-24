@@ -160,6 +160,7 @@ func (s *Server) lockStatus(id int64) func() {
 }
 
 // errDeletionRunning: a status change while the customer is being deleted.
+//lint:ignore ST1005 a message for the page, translated as written
 var errDeletionRunning = errors.New("A deletion of this customer is running; try again when it is done.")
 
 // lockStatusForChange is lockStatus for a status change: a status change
