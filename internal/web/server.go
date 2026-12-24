@@ -212,7 +212,7 @@ func (s *Server) SaveNetwork(ctx context.Context, n NetworkSettings) error {
 	ad, _ := netacl.Parse(n.AdminAllowed)
 	s.AdminACL.Set(ad)
 	pa, _ := netacl.Parse(n.PanelAllowed)
-	s.PanelACL.Set(pa)
+	s.PanelACL.SetOptional(pa)
 	return nil
 }
 
