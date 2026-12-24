@@ -108,7 +108,13 @@ type customersData struct {
 	List   []*store.Customer
 	Q      string
 	Status string
+	// After: the page starts after this customer id; Next: the id the
+	// next page starts after (0 = this is the last page)
+	After, Next int64
 }
+
+// customersPage: customers per page of the list.
+const customersPage = 500
 
 func (s *Server) handleCustomers(w http.ResponseWriter, r *http.Request) {
 	d := &customersData{Q: strings.TrimSpace(r.FormValue("q")), Status: r.FormValue("status")}
@@ -116,9 +122,14 @@ func (s *Server) handleCustomers(w http.ResponseWriter, r *http.Request) {
 		d.Q = d.Q[:100]
 	}
 	var err error
-	if d.List, err = s.store.Customers(r.Context(), store.CustomerFilter{Query: d.Q, Status: d.Status}); err != nil {
+	d.After, _ = strconv.ParseInt(r.FormValue("after"), 10, 64)
+	if d.List, err = s.store.Customers(r.Context(), store.CustomerFilter{Query: d.Q, Status: d.Status, AfterID: max(d.After, 0), Limit: customersPage + 1}); err != nil {
 		s.serverError(w, r, err)
 		return
+	}
+	if len(d.List) > customersPage {
+		d.List = d.List[:customersPage]
+		d.Next = d.List[customersPage-1].ID
 	}
 	s.render(w, r, http.StatusOK, "customers", &Page{Title: "Customers", Nav: "customers", Data: d})
 }
@@ -440,16 +451,42 @@ func (s *Server) handleCustomerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.fourEyes(r.Context()) {
-		s.askApproval(w, r, "/customers/"+strconv.FormatInt(c.ID, 10), "customer.delete", "customer:"+c.Username, "Delete the customer "+c.Username+" with all files",
+		s.askApproval(w, r, "/customers/"+strconv.FormatInt(c.ID, 10), "customer.delete", "customer:"+c.Username, customerDeleteSummary(c),
 			map[string]string{"customer": strconv.FormatInt(c.ID, 10)})
 		return
 	}
-	if err := s.deleteAccount(r.Context(), actor(r), c); err != nil {
+	// in the background with its own context: a large account takes long,
+	// and a closed browser tab must not stop the deletion half-way
+	if _, err := s.startCustomerDelete(actor(r), clientIP(r), c, nil); err != nil {
 		s.redirectErr(w, r, "/customers/"+strconv.FormatInt(c.ID, 10), storeErr(err))
 		return
 	}
-	s.audit(r, "customer.delete", "customer:"+c.Username, "account and all its files deleted")
-	s.redirect(w, r, "/customers", "The customer and all files were deleted.")
+	s.redirect(w, r, "/customers", "The deletion was started. The result is in the job list and the audit log.")
+}
+
+// customerDeleteSummary is the approval text of a customer's deletion: it
+// names the account and what goes with it.
+func customerDeleteSummary(c *store.Customer) string {
+	name := c.Username
+	if c.DisplayName != "" && c.DisplayName != c.Username {
+		name += " (" + c.DisplayName + ")"
+	}
+	return "Delete the customer " + name + " with all websites, files, databases and DNS zones"
+}
+
+// startCustomerDelete deletes a customer as a background job; done (if
+// set) gets the result (an approval records it).
+func (s *Server) startCustomerDelete(by, ip string, c *store.Customer, done func(context.Context, error)) (*store.Job, error) {
+	return s.runJob("customer.delete", &c.ID, c.Username, func(ctx context.Context) error {
+		err := s.deleteAccount(ctx, by, c)
+		if err == nil {
+			_ = s.store.Audit(ctx, by, ip, "customer.delete", "customer:"+c.Username, "account and all its files deleted")
+		}
+		if done != nil {
+			done(ctx, err)
+		}
+		return err
+	})
 }
 
 // ---- packages
@@ -538,7 +575,10 @@ func (s *Server) handlePackageSave(w http.ResponseWriter, r *http.Request) {
 	// so one suspended or moved to another package meanwhile is skipped
 	// (applying the copy read here would undo that)
 	if p.ID != 0 {
-		list, _ := s.store.Customers(r.Context(), store.CustomerFilter{})
+		list, err := s.store.AllCustomers(r.Context(), store.CustomerFilter{})
+		if err != nil {
+			s.log.Warn("customers of the package not read; limits not applied", "package", p.Slug, "err", err)
+		}
 		var ids []int64
 		for _, c := range list {
 			if c.PackageID == p.ID && c.Status != store.StatusTerminated {
@@ -583,7 +623,7 @@ type overUse struct {
 // checked: a customer already above them is no news.
 func (s *Server) overNewLimits(ctx context.Context, lang string, old, p *store.Package) []overUse {
 	lower := func(o, n int) bool { return n < o }
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return nil
 	}
@@ -617,7 +657,11 @@ func (s *Server) overNewLimits(ctx context.Context, lang string, old, p *store.P
 func (s *Server) handlePackageDelete(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathID(r, "id")
 	if s.fourEyes(r.Context()) {
-		s.askApproval(w, r, "/packages", "package.delete", "package:"+strconv.FormatInt(id, 10), "Delete package "+strconv.FormatInt(id, 10), map[string]string{"package": strconv.FormatInt(id, 10)})
+		summary := "Delete the package " + strconv.FormatInt(id, 10)
+		if p, err := s.store.PackageByID(r.Context(), id); err == nil {
+			summary = "Delete the package " + p.Name + " (" + p.Slug + ")"
+		}
+		s.askApproval(w, r, "/packages", "package.delete", "package:"+strconv.FormatInt(id, 10), summary, map[string]string{"package": strconv.FormatInt(id, 10)})
 		return
 	}
 	if err := s.store.DeletePackage(r.Context(), id); err != nil {

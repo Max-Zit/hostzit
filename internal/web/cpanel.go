@@ -42,6 +42,9 @@ type cpMeta struct {
 	DBUsers  map[string]cpDBUser
 	Zones    map[string]string // domain → zone file text
 	Cron     []string
+	// Unlisted: folders of the archive that could not be listed (their
+	// databases or zones are missing from the import)
+	Unlisted []string
 }
 
 type cpDBUser struct {
@@ -217,6 +220,9 @@ func (s *Server) readMeta(ctx context.Context, by string, c *store.Customer, roo
 	list := func(p string) []helper.FileInfo {
 		var r helper.WorkerResp
 		if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: root + "/" + p}}, &r); err != nil {
+			if !strings.HasSuffix(err.Error(), ": not found") { // a folder the archive does not have is fine
+				m.Unlisted = append(m.Unlisted, p+": "+storeErr(err))
+			}
 			return nil
 		}
 		return r.Files
@@ -286,6 +292,24 @@ func newDocRoot(old, oldHome, main string) (string, error) {
 type ImportReport struct {
 	Sites, Zones, DBs, Users, Cron int
 	Notes                          []string
+	// Problems: parts that failed (a database that did not load, files
+	// that were not moved). The job ends "done with problems", a move
+	// does not suspend the source, and the unpacked archive stays.
+	Problems []string
+}
+
+// problem notes a part of the import that failed.
+func (r *ImportReport) problem(msg string) {
+	r.Notes = append(r.Notes, msg)
+	r.Problems = append(r.Problems, msg)
+}
+
+// result is the job's outcome after a finished import.
+func (r *ImportReport) result() error {
+	if len(r.Problems) == 0 {
+		return nil
+	}
+	return &store.JobProblems{Problems: r.Problems}
 }
 
 // importName checks a website name or alias out of an archive like the
@@ -387,6 +411,9 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 	if err != nil {
 		return nil, err
 	}
+	for _, u := range m.Unlisted {
+		rep.problem("the archive folder " + u + " could not be listed")
+	}
 	oldHome := "/home/" + oldUser
 	hs := s.hostingSettings(ctx)
 	installed := s.phpVersions(ctx)
@@ -419,14 +446,14 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 	// public_html becomes the main site's public folder; other roots their own sites/<name>
 	_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "mkdir", Path: "sites/" + m.Main}}, &r)
 	if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "rename", Path: "sites/" + m.Main + ".old/public_html", To: "sites/" + m.Main + "/public"}}, &r); err != nil {
-		rep.Notes = append(rep.Notes, "public_html: "+storeErr(err))
+		rep.problem("public_html: " + storeErr(err))
 	}
 	for nr, old := range moves {
 		if strings.HasPrefix(old, "public_html") {
 			continue
 		}
 		if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "rename", Path: "sites/" + m.Main + ".old/" + old, To: nr}}, &r); err != nil {
-			rep.Notes = append(rep.Notes, old+": "+storeErr(err))
+			rep.problem(old + ": " + storeErr(err))
 		}
 	}
 	_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "rename", Path: "sites/" + m.Main + ".old", To: "cpanel-home"}}, &r)
@@ -496,19 +523,19 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 		}
 		name := c.Username + strings.TrimPrefix(db, oldUser)
 		if !hosting.ValidDatabase(c.Username, name) {
-			rep.Notes = append(rep.Notes, "database "+db+": name not allowed")
+			rep.problem("database " + db + ": name not allowed")
 			continue
 		}
 		if err := s.store.AddDatabase(ctx, c.ID, name); err != nil {
-			rep.Notes = append(rep.Notes, "database "+name+": "+storeErr(err))
+			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
 		if err := s.call(ctx, by, "db.create", map[string]string{"account": c.Username, "name": name}, nil); err != nil {
-			rep.Notes = append(rep.Notes, "database "+name+": "+storeErr(err))
+			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
 		if err := s.call(ctx, by, "db.import", map[string]string{"account": c.Username, "db": name, "file": root + "/mysql/" + db + ".sql"}, nil); err != nil {
-			rep.Notes = append(rep.Notes, "database "+name+": "+storeErr(err))
+			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
 		rep.DBs++
@@ -532,7 +559,7 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 			rep.Notes = append(rep.Notes, "database user "+name+" got a new password (the old one could not be moved)")
 		}
 		if err := s.call(ctx, by, "db.user", args, nil); err != nil {
-			rep.Notes = append(rep.Notes, "database user "+name+": "+storeErr(err))
+			rep.problem("database user " + name + ": " + storeErr(err))
 			continue
 		}
 		_ = s.store.SaveDBUser(ctx, c.ID, name, dbs)
@@ -560,7 +587,12 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 	if oldUser != c.Username && rep.DBs > 0 {
 		rep.Notes = append(rep.Notes, "The account name changed from "+oldUser+" to "+c.Username+": update the database names in the websites' configuration (wp-config.php).")
 	}
-	_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "delete", Path: ".hz-import"}}, &r)
+	if len(rep.Problems) == 0 {
+		_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "delete", Path: ".hz-import"}}, &r)
+	} else {
+		// what did not load (a database dump, files) stays for a second try
+		rep.Notes = append(rep.Notes, "The unpacked archive stays in ~/.hz-import of the account until the problems are solved.")
+	}
 	s.kickCerts()
 	if note := s.importMailToEmailZit(ctx, by, file, c); note != "" {
 		rep.Notes = append(rep.Notes, note)

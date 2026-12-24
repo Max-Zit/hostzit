@@ -72,6 +72,12 @@ type Server struct {
 	ACMEChallengeDir string
 
 	acmeMu sync.Mutex
+	// certOrders: customer id → times of its certificate orders (the
+	// budget in issueCert); guarded by acmeMu
+	certOrders map[int64][]time.Time
+	// lookupHost resolves a name for the certificate checks (nil = the
+	// system resolver; tests)
+	lookupHost func(ctx context.Context, host string) ([]string, error)
 	// panelCert is the CA certificate of the panels (nil: self-signed only).
 	panelCert atomic.Pointer[tls.Certificate]
 	// selfPanelCert is the self-signed certificate of the panels (its pin
@@ -88,6 +94,10 @@ type Server struct {
 	// limitMu: customer id → *sync.Mutex held around "count, then insert"
 	// of the package limits (websites, databases, zones, applications, Git)
 	limitMu sync.Map
+	// statusMu: customer id → *sync.Mutex held around a status change and
+	// around the deletion after the grace period (a customer reactivated
+	// meanwhile is never deleted)
+	statusMu sync.Map
 	// backupBusy: customer id → an account backup (panel or API) is running
 	backupBusy sync.Map
 	csp        cspCache
@@ -105,6 +115,8 @@ type Server struct {
 	// tokenFails counts failed one-time links, company sign-in callbacks
 	// and OpenID client authentications (never the sign-in block)
 	tokenFails tokenLimiter
+	// mailHook replaces the SMTP delivery of sendMail (tests)
+	mailHook func(ctx context.Context, to []string, subject, body string) error
 }
 
 // New creates the server.
@@ -216,7 +228,7 @@ func (s *Server) SaveNetwork(ctx context.Context, n NetworkSettings) error {
 	ad, _ := netacl.Parse(n.AdminAllowed)
 	s.AdminACL.Set(ad)
 	pa, _ := netacl.Parse(n.PanelAllowed)
-	s.PanelACL.Set(pa)
+	s.PanelACL.SetOptional(pa)
 	return nil
 }
 

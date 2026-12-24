@@ -67,6 +67,17 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	old := s.security(r.Context())
+	// turning four-eyes approval off waits for a second administrator
+	// itself; the other settings are saved now
+	asked := false
+	if old.FourEyes && !x.FourEyes {
+		x.FourEyes = true
+		if _, err := s.requestApproval(r, actionFourEyesOff, "settings", "Turn off four-eyes approval", map[string]string{}); err != nil {
+			s.showSecurity(w, r, http.StatusConflict, x, storeErr(err))
+			return
+		}
+		asked = true
+	}
 	if err := s.store.SetSetting(r.Context(), settingSecurity, x); err != nil {
 		s.serverError(w, r, err)
 		return
@@ -85,6 +96,10 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 		onOff(old.FourEyes, x.FourEyes), onOff(old.Customer2FA, x.Customer2FA), onOff(old.DomainCheck, x.DomainCheck))
 	// fail2ban (SSH/SFTP, WordPress) uses the same limits
 	_ = s.applyBrute(r.Context(), actor(r))
+	if asked {
+		s.redirect(w, r, "/settings/security", "Saved. Turning four-eyes approval off waits for a second administrator under Approvals.")
+		return
+	}
 	s.redirect(w, r, "/settings/security", "Saved.")
 }
 

@@ -233,36 +233,62 @@ func (s *Server) remoteBackupRound(ctx context.Context, now bool) {
 	if err != nil {
 		return
 	}
-	rb.Running, rb.LastRun, rb.LastOK, rb.LastFail, rb.LastError = true, s.now(), 0, 0, ""
-	_ = s.store.SetSetting(ctx, settingRemoteBackup, rb)
+	// the round's state; only these fields are written back (an
+	// administrator may change the settings while the round runs)
+	st := roundStatus{Running: true, LastRun: s.now()}
+	s.saveRoundStatus(ctx, st)
 	finish := func() {
-		rb.Running = false
-		_ = s.store.SetSetting(ctx, settingRemoteBackup, rb)
-		_ = s.store.Audit(ctx, "system", "local", "backup.remote", "server", fmt.Sprintf("backups: %d done, %d failed", rb.LastOK, rb.LastFail))
-		if rb.LastFail > 0 {
-			s.notify(ctx, "remote-backup", nil, "Backups failed", fmt.Sprintf("%d of %d accounts could not be backed up. Last error: %s", rb.LastFail, rb.LastOK+rb.LastFail, rb.LastError))
+		st.Running = false
+		s.saveRoundStatus(ctx, st)
+		_ = s.store.Audit(ctx, "system", "local", "backup.remote", "server", fmt.Sprintf("backups: %d done, %d failed", st.LastOK, st.LastFail))
+		if st.LastFail > 0 {
+			s.notify(ctx, "remote-backup", nil, "Backups failed", fmt.Sprintf("%d of %d accounts could not be backed up. Last error: %s", st.LastFail, st.LastOK+st.LastFail, st.LastError))
 		}
 	}
 	if err := s.call(ctx, "system", "rbackup.init", map[string]any{"dest": dest}, nil); err != nil {
-		rb.LastFail, rb.LastError = 1, storeErr(err)
+		st.LastFail, st.LastError = 1, storeErr(err)
 		finish()
 		return
 	}
-	customers, _ := s.store.Customers(ctx, store.CustomerFilter{Status: store.StatusActive})
+	customers, err := s.store.AllCustomers(ctx, store.CustomerFilter{Status: store.StatusActive})
+	if err != nil {
+		// no list, no backups: a failed round (and a notice), never one
+		// that looks good with nothing in it
+		st.LastFail, st.LastError = 1, "the list of accounts could not be read: "+storeErr(err)
+		finish()
+		return
+	}
 	for _, c := range customers {
 		if err := s.backupPoint(ctx, "system", dest, c); err != nil {
-			rb.LastFail++
-			rb.LastError = c.Username + ": " + storeErr(err)
+			st.LastFail++
+			st.LastError = c.Username + ": " + storeErr(err)
 			_ = s.store.Audit(ctx, "system", "local", "backup.remote", "customer:"+c.Username, "backup failed: "+storeErr(err))
 		} else {
-			rb.LastOK++
+			st.LastOK++
 		}
 	}
 	if err := s.call(ctx, "system", "rbackup.forget", map[string]any{"dest": dest, "daily": rb.Keep, "weekly": rb.KeepWeek, "monthly": rb.KeepMonth}, nil); err != nil {
-		rb.LastError = "retention: " + storeErr(err)
-		rb.LastFail++
+		st.LastError = "retention: " + storeErr(err)
+		st.LastFail++
 	}
 	finish()
+}
+
+// roundStatus are the fields of RemoteBackup a round writes.
+type roundStatus struct {
+	Running          bool
+	LastRun          time.Time
+	LastOK, LastFail int
+	LastError        string
+}
+
+// saveRoundStatus writes the round's state into the settings as they are
+// now: read again, only the status fields changed.
+func (s *Server) saveRoundStatus(ctx context.Context, st roundStatus) {
+	ctx = context.WithoutCancel(ctx)
+	cur := s.remoteBackup(ctx)
+	cur.Running, cur.LastRun, cur.LastOK, cur.LastFail, cur.LastError = st.Running, st.LastRun, st.LastOK, st.LastFail, st.LastError
+	_ = s.store.SetSetting(ctx, settingRemoteBackup, cur)
 }
 
 type remoteListData struct {

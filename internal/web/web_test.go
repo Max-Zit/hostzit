@@ -465,6 +465,7 @@ func TestPanels(t *testing.T) {
 	}
 	// delete
 	a.ok(loc+"/delete", url.Values{"confirm": {"shop"}})
+	e.srv.Wait() // the deletion runs in the background
 	if !e.hp.called("account.delete") {
 		t.Fatal("account not deleted")
 	}
@@ -678,6 +679,7 @@ func TestFourEyes(t *testing.T) {
 	b.ok("/account/password", url.Values{"current": {"second admin pw 1"}, "password": {"second admin pw 2"}, "password2": {"second admin pw 2"}})
 	b.page("/approvals")
 	b.ok("/approvals/"+itoa(list[0].ID)+"/approve", url.Values{})
+	e.srv.Wait() // the deletion runs in the background
 	if _, err := e.st.CustomerByRef(context.Background(), "victim"); err == nil {
 		t.Fatal("not deleted after approval")
 	}

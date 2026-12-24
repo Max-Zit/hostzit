@@ -2,7 +2,7 @@
 <p class="lead">Sajt je domen (sa www i drugim aliasima) koji se služi iz foldera naloga, podrazumevano <code>~/sites/DOMEN/public</code>.</p>
 
 <h2 id="new">Nov sajt</h2>
-<p>Unesite domen u <b>Sajtovi → Nov sajt</b>. HostZit pravi folder sa prvom stranicom, konfiguraciju web servera i, ako želite, DNS zonu. Usmerite domen na server (ili postavite name servere kod registra); besplatan <b>Let's Encrypt</b> sertifikat stiže sam i obnavlja se 30 dana pre isteka.</p>
+<p>Unesite domen u <b>Sajtovi → Nov sajt</b>. HostZit pravi folder sa prvom stranicom, konfiguraciju web servera i, ako želite, DNS zonu. Usmerite domen na server (ili postavite name servere kod registra); besplatan <b>Let's Encrypt</b> sertifikat stiže sam i obnavlja se 30 dana pre isteka. Svaki nalog poručuje najviše 10 sertifikata na sat i 30 dnevno (svi sajtovi zajedno); preko toga sledeći pokušaj dolazi kasnije. Kada DNS provera imena iz trenutnog sertifikata privremeno ne uspe, obnova čeka sledeći pokušaj umesto da izostavi to ime.</p>
 
 <h2 id="settings">Podešavanja</h2>
 <ul>
@@ -24,7 +24,7 @@
 <h2 id="access">Pristup i zaštita</h2>
 <ul>
   <li><b>Web aplikacioni firewall</b> (ModSecurity sa OWASP Core Rule Set-om, podešen za WordPress) blokira SQL injection, cross-site scripting i skenere. <b>Samo loguj</b> zapisuje šta bi blokirao, bez blokiranja (za probu). <b>Firewall: najnoviji zahtevi</b> prikazuje blokirane zahteve sa pravilima koja su okinula; <b>Pravilo … isključeno</b> isključuje pravilo za ovaj sajt kada je blokiran ispravan zahtev. Administrator instalira firewall jednom pod Podešavanja → Prijava i bezbednost.</li>
-  <li><b>Samo ove adrese</b> / <b>Blokirane adrese</b>: IP pravila za ceo sajt.</li>
+  <li><b>Samo ove adrese</b> / <b>Blokirane adrese</b>: IP pravila za ceo sajt. Odlučuje najkonkretniji unos: adresa blokirana unutar dozvoljene mreže se odbija, a pojedinačna adresa dozvoljena unutar blokirane mreže može da otvori sajt.</li>
   <li><b>Zaštita od hotlinkovanja</b>: drugi sajtovi ne mogu da ugrađuju vaše slike i video.</li>
   <li><b>Folderi pod lozinkom</b>: posetioci foldera moraju da unesu korisničko ime i lozinku.</li>
 </ul>

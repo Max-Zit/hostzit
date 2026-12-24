@@ -453,7 +453,7 @@ func init() {
 		switch st {
 		case store.StatusActive, "ok", "done", "uploaded":
 			return "ok"
-		case store.StatusSuspended, "pending", "queued", "running":
+		case store.StatusSuspended, "pending", "queued", "running", "done with problems":
 			return "warn"
 		case store.StatusTerminated, "failed":
 			return "bad"
@@ -482,7 +482,12 @@ type badgeCtx struct {
 }
 
 func init() {
-	funcs["st"] = func(p *Page, v string) badgeCtx { return badgeCtx{P: p, V: v} }
+	funcs["st"] = func(p *Page, v string) badgeCtx {
+		if v == "problems" { // a job (store.JobProblems)
+			v = "done with problems"
+		}
+		return badgeCtx{P: p, V: v}
+	}
 	// pct5 rounds a share to 5 % steps (the meter classes w0 … w100).
 	funcs["pct5"] = func(used, limit int64) int {
 		if limit <= 0 {

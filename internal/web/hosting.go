@@ -149,6 +149,16 @@ func (s *Server) lockCustomer(id int64) func() {
 	return mu.Unlock
 }
 
+// lockStatus serialises the status changes of one account with its
+// deletion after the grace period. It is not lockCustomer: the deletion
+// takes that one itself, part by part.
+func (s *Server) lockStatus(id int64) func() {
+	m, _ := s.statusMu.LoadOrStore(id, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // lockLimits serialises the package-limit checks of one account with the
 // insert that follows them, so parallel requests cannot pass the same
 // count. It is not lockCustomer: the system changes after the insert take
@@ -248,7 +258,15 @@ func (s *Server) applyCustomerLocked(ctx context.Context, by string, c *store.Cu
 	if err != nil {
 		return err
 	}
-	err = s.call(ctx, by, "account.apply", a, nil)
+	var res struct {
+		Warnings []string `json:"warnings"`
+	}
+	err = s.call(ctx, by, "account.apply", a, &res)
+	if len(res.Warnings) > 0 {
+		// e.g. a home folder the account replaced with a file: the rest
+		// was applied
+		s.log.Warn("account applied with warnings", "account", c.Username, "warnings", strings.Join(res.Warnings, "; "))
+	}
 	_ = s.store.MarkCustomerApplied(ctx, c.ID, err)
 	if err == nil {
 		s.syncMailAccount(ctx, by, c)
@@ -475,24 +493,30 @@ func (s *Server) setStatus(ctx context.Context, by string, c *store.Customer, st
 		t := s.now().AddDate(0, 0, s.hostingSettings(ctx).GraceDays)
 		del = &t
 	}
-	if err := s.store.SetCustomerStatus(ctx, c.ID, status, reason, del); err != nil {
-		return err
-	}
-	c, err := s.store.CustomerByID(ctx, c.ID)
+	unlock := s.lockStatus(c.ID)
+	err := s.store.SetCustomerStatus(ctx, c.ID, status, reason, del)
+	unlock()
 	if err != nil {
 		return err
 	}
-	if err := s.applyCustomer(ctx, by, c); err != nil {
+	c, err = s.store.CustomerByID(ctx, c.ID)
+	if err != nil {
 		return err
+	}
+	// a failed account apply does not stop the rest: the websites (the
+	// suspended page) and the timers still follow the new status, and every
+	// error is reported together
+	var errs []error
+	if err := s.applyCustomer(ctx, by, c); err != nil {
+		errs = append(errs, fmt.Errorf("account: %w", err))
 	}
 	sites, err := s.store.Sites(ctx, c.ID)
 	if err != nil {
-		return err
+		errs = append(errs, err)
 	}
-	var errs []error
 	for _, x := range sites {
 		if err := s.applySite(ctx, by, x, false); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("%s: %w", x.Domain, err))
 		}
 	}
 	// cron jobs run only for active accounts (applyCron disables them
@@ -686,16 +710,27 @@ func (s *Server) purgeTerminated(ctx context.Context) {
 		return
 	}
 	for _, id := range ids {
-		c, err := s.store.CustomerByID(ctx, id)
-		if err != nil {
-			continue
-		}
-		if err := s.deleteAccount(ctx, "system", c); err != nil {
-			s.log.Warn("deleting a terminated customer failed", "customer", c.Username, "err", err)
-			continue
-		}
-		_ = s.store.Audit(ctx, "system", "local", "customer.delete", "customer:"+c.Username, "deleted after the grace period")
+		s.purgeOne(ctx, id)
 	}
+}
+
+// purgeOne deletes one terminated customer whose grace period ended. The
+// list was read before: the customer is read again under its locks right
+// before the deletion, and one reactivated (or given a later date)
+// meanwhile stays; a status change waits until the deletion is done.
+func (s *Server) purgeOne(ctx context.Context, id int64) {
+	defer s.lockStatus(id)()
+	unlock := s.lockCustomer(id)
+	c, err := s.store.CustomerByID(ctx, id)
+	unlock()
+	if err != nil || c.Status != store.StatusTerminated || c.DeleteAfter == nil || !c.DeleteAfter.Before(s.now()) {
+		return
+	}
+	if err := s.deleteAccount(ctx, "system", c); err != nil {
+		s.log.Warn("deleting a terminated customer failed", "customer", c.Username, "err", err)
+		return
+	}
+	_ = s.store.Audit(ctx, "system", "local", "customer.delete", "customer:"+c.Username, "deleted after the grace period")
 }
 
 // helperUsage is the helper's answer to account.usage.
@@ -712,7 +747,7 @@ type helperUsage struct {
 }
 
 func (s *Server) collectUsage(ctx context.Context) {
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return
 	}

@@ -1,11 +1,13 @@
 package helper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -215,20 +217,145 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	if !ok {
 		return nil, userErr("no such account")
 	}
+	if !h.Sys.Exists(hosting.CageDir(a.Account) + "/.hz") {
+		return nil, userErr("the account's file system view is not ready")
+	}
+	home := hosting.HomeDir(a.Account)
+	// the dump is read as the account in its cage (never by root through a
+	// link the account placed) and checked like a restore point's dump
+	// (dumpscan.go): the owners (DEFINER) of its views, triggers and
+	// routines decide how it is loaded; a dump that switches database or
+	// names owners outside the account is not loaded at all
+	catArgv := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), "/usr/bin/cat", "--", home+"/"+rel)
+	scan, err := h.scanDump(ctx, catArgv)
+	if err != nil {
+		return nil, userErr("the database dump could not be read, nothing was imported: " + tail(err.Error(), 300))
+	}
+	if scan.Refused != "" {
+		return nil, userErr("this database dump is not imported: " + scan.Refused)
+	}
+	if why := ownDefiners(a.Account, scan.Definers); why != "" {
+		return nil, userErr("this database dump is not imported: " + why)
+	}
+	if len(scan.Definers) > 0 {
+		return h.dbImportDefiners(ctx, a, catArgv)
+	}
 	// the one-request user of the database manager (hzq_<account>_<random>,
 	// made with CREATE USER): a fixed name such as <account>_hzimp could be
-	// a user of the customer, which the import took over and then dropped
+	// a user of the customer, which the import took over and then dropped.
+	// It cannot name other owners, so a dump changed after the check
+	// fails instead of creating objects of someone else.
 	_, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, uid, []string{a.DB})
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
-	home := hosting.HomeDir(a.Account)
 	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-file=/tmp/"+cnf, a.DB, "-e", "source "+home+"/"+rel)
 	if err != nil {
 		return nil, userErr("import failed: " + tail(string(out)+" "+err.Error(), 400))
 	}
 	return nil, nil
+}
+
+// dbImportDefiners loads a dump whose views, triggers and routines are
+// owned by the account's own database users, the way a restore point is
+// restored (rbackupRestoreDB): the dump is copied once into root's private
+// folder (read as the account in its cage), that copy is checked again and
+// loaded, so the bytes loaded are the bytes checked; the user may name the
+// account's users as owners (definerDBUser), and whatever the load made is
+// checked as root afterwards (objects of other owners are dropped).
+func (h *Helper) dbImportDefiners(ctx context.Context, a dbImportArgs, catArgv []string) (any, error) {
+	_ = h.Sys.Mkdir(rootPrivateDir, 0o700, 0, 0)
+	full := h.realPath(rootPrivateDir + "/" + randomName(".hzimp-", ".sql"))
+	defer os.Remove(full)
+	if err := h.runToFile(ctx, catArgv, full); err != nil {
+		return nil, userErr("the database dump could not be read, nothing was imported: " + tail(err.Error(), 300))
+	}
+	f, err := os.Open(full) // #nosec G304 -- root's own new file
+	if err != nil {
+		return nil, err
+	}
+	scan, err := dumpDefiners(f)
+	_ = f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if scan.Refused != "" {
+		return nil, userErr("this database dump is not imported: " + scan.Refused)
+	}
+	if why := ownDefiners(a.Account, scan.Definers); why != "" {
+		return nil, userErr("this database dump is not imported: " + why)
+	}
+	user, cnf, cleanup, err := h.definerDBUser(ctx, a.Account, []string{a.DB})
+	if err != nil {
+		return nil, userErr("no database user for the import: " + tail(err.Error(), 200))
+	}
+	defer cleanup()
+	out, err := h.loadFile(ctx, full, dbRestoreArgv(cnf, a.DB))
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	msg := h.dropForeignDBObjects(cctx, a.Account, a.DB)
+	cancel()
+	if msg != "" {
+		return nil, userErr("import failed: " + msg)
+	}
+	if err != nil {
+		return nil, userErr("import failed: " + strings.ReplaceAll(tail(out+" "+err.Error(), 400), user, "import"))
+	}
+	return nil, nil
+}
+
+// runToFile runs argv and writes its output into a new root-owned file
+// (full: the real path), without holding it in memory.
+func (h *Helper) runToFile(ctx context.Context, argv []string, full string) error {
+	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
+		out, err := o.Run(ctx, nil, argv[0], argv[1:]...)
+		if err != nil {
+			return fmt.Errorf("%v %s", err, tail(string(out), 200))
+		}
+		return h.writeAccountTmp(full, 0, out)
+	}
+	f, err := h.createAccountTmp(full, 0)
+	if err != nil {
+		return err
+	}
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed programs, validated arguments
+	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
+	var stderr bytes.Buffer
+	c.Stdout, c.Stderr = f, &stderr
+	c.WaitDelay = pipeWaitDelay
+	err = c.Run()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("%v %s", err, tail(stderr.String(), 200))
+	}
+	return nil
+}
+
+// loadFile runs argv with a root-owned file as its input and returns the
+// error output.
+func (h *Helper) loadFile(ctx context.Context, full string, argv []string) (string, error) {
+	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
+		in, err := os.ReadFile(full) // #nosec G304 -- root's own file (tests)
+		if err != nil {
+			return "", err
+		}
+		out, err := o.Run(ctx, in, argv[0], argv[1:]...)
+		return string(out), err
+	}
+	f, err := os.Open(full) // #nosec G304 -- root's own file
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed programs, validated arguments
+	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
+	var out bytes.Buffer
+	c.Stdin, c.Stdout, c.Stderr = f, &out, &out
+	c.WaitDelay = pipeWaitDelay
+	err = c.Run()
+	return tail(out.String(), 2000), err
 }
 
 type backupArgs struct {

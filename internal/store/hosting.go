@@ -216,6 +216,33 @@ func (s *Store) Customers(ctx context.Context, f CustomerFilter) ([]*Customer, e
 	return out, rows.Err()
 }
 
+// AllCustomers lists every customer the filter matches, page by page
+// (Customers stops at 1000): the loops over all customers use it, so none
+// of them silently ends at a thousand. An error of any page is the
+// answer, never a shortened list (a caller may act on what is missing).
+func (s *Store) AllCustomers(ctx context.Context, f CustomerFilter) ([]*Customer, error) {
+	page := s.page
+	if page <= 0 || page > 1000 {
+		page = 1000
+	}
+	f.Limit = page
+	var out []*Customer
+	for {
+		list, err := s.Customers(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, list...)
+		if len(list) < page {
+			return out, nil
+		}
+		f.AfterID = list[len(list)-1].ID
+	}
+}
+
+// SetCustomerPage sets the page size of AllCustomers (tests).
+func (s *Store) SetCustomerPage(n int) { s.page = n }
+
 // CustomerByID loads a customer.
 func (s *Store) CustomerByID(ctx context.Context, id int64) (*Customer, error) {
 	c, err := scanCustomer(s.db.QueryRow(ctx, `SELECT `+custCols+custFrom+` WHERE c.id=$1`, id))

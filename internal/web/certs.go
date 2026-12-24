@@ -108,11 +108,22 @@ func (s *Server) reachableNames(ctx context.Context, hs HostingSettings, x *stor
 	if hs.IPv4 == "" && hs.IPv6 == "" {
 		return names, nil, nil
 	}
-	var r net.Resolver
+	lookup := s.lookupHost
+	if lookup == nil {
+		var r net.Resolver
+		lookup = r.LookupHost
+	}
 	for _, n := range names {
 		c, cancel := context.WithTimeout(ctx, 5*time.Second)
-		addrs, err := r.LookupHost(c, n)
+		addrs, err := lookup(c, n)
 		cancel()
+		// a name of the valid certificate whose lookup failed for the
+		// moment (a timeout, a server failure, not "no such name"): the
+		// renewal waits for the next round instead of dropping the name
+		// (a DNS hiccup took www out of renewed certificates)
+		if err != nil && dnsTemporary(err) && hasValidCert(x, s.now()) && slices.Contains(x.CertNames, n) {
+			return nil, nil, fmt.Errorf("the DNS lookup of %s failed for the moment (%v); the renewal waits for the next try", n, err)
+		}
 		if err == nil && pointsHere(addrs, hs) {
 			ok = append(ok, n)
 		} else {
@@ -218,6 +229,9 @@ func (s *Server) issueCert(ctx context.Context, hs HostingSettings, x *store.Sit
 	// (Let's Encrypt gives at most 5 certificates for the same names a week)
 	if hasValidCert(x, s.now()) && sameNames(names, x.CertNames) && x.CertNotAfter.After(s.now().Add(30*24*time.Hour)) {
 		return s.store.SetCertNote(ctx, x.ID, note)
+	}
+	if err := s.certBudget(x.CustomerID); err != nil {
+		return err
 	}
 	if !hasValidCert(x, s.now()) {
 		_ = s.store.SetCert(ctx, x.ID, "pending", "", nil, nil)
@@ -328,4 +342,44 @@ func (s *Server) obtainCert(ctx context.Context, hs HostingSettings, names []str
 		return nil, nil, nil, err
 	}
 	return chain, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kd}), leaf, nil
+}
+
+// dnsTemporary: a lookup error that says nothing about the name (a
+// timeout or a failing server), unlike "no such host".
+func dnsTemporary(err error) bool {
+	var de *net.DNSError
+	if errors.As(err, &de) {
+		return !de.IsNotFound
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// Certificate order budget of one account: a customer saving websites
+// again and again (or a script through the API) must not use up the
+// shared ACME account's rate limits for everyone.
+const (
+	certOrdersPerHour = 10
+	certOrdersPerDay  = 30
+)
+
+// certBudget reports whether the customer may order a certificate now and
+// counts the order if so. The caller holds acmeMu.
+func (s *Server) certBudget(customerID int64) error {
+	now := s.now()
+	if s.certOrders == nil {
+		s.certOrders = map[int64][]time.Time{}
+	}
+	list := slices.DeleteFunc(s.certOrders[customerID], func(t time.Time) bool { return now.Sub(t) >= 24*time.Hour })
+	hour := 0
+	for _, t := range list {
+		if now.Sub(t) < time.Hour {
+			hour++
+		}
+	}
+	if hour >= certOrdersPerHour || len(list) >= certOrdersPerDay {
+		s.certOrders[customerID] = list
+		return fmt.Errorf("the account ordered %d certificates in the last hour and %d in the last day (at most %d and %d); the next try comes later", hour, len(list), certOrdersPerHour, certOrdersPerDay)
+	}
+	s.certOrders[customerID] = append(list, now)
+	return nil
 }

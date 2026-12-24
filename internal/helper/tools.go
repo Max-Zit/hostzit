@@ -43,6 +43,25 @@ func (h *Helper) cronApply(ctx context.Context, a cronArgs) (any, error) {
 		units[j.ID] = unitPair{svc, tmr}
 		scripts[strconv.FormatInt(j.ID, 10)+".sh"] = "#!/bin/bash\n# written by the HostZit panel: scheduled job " + strconv.FormatInt(j.ID, 10) + "\n" + j.Command + "\n"
 	}
+	// timers that are to stop (a disabled job, a removed job, every job of
+	// a suspended account) stop before anything is written: a script that
+	// cannot be written must not leave them running
+	keepOn := map[string]bool{}
+	for _, j := range a.Jobs {
+		keepOn[fmt.Sprintf("hz-cron-%s-%d.timer", a.Account, j.ID)] = j.Enabled
+	}
+	prefix := "hz-cron-" + a.Account + "-"
+	var stopped []string
+	before, _ := h.Sys.ReadDir(systemdDir)
+	for _, e := range before {
+		if n := e.Name(); strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".timer") && !keepOn[n] {
+			stopped = append(stopped, n)
+		}
+	}
+	slices.Sort(stopped)
+	if len(stopped) > 0 {
+		_ = h.systemctl(ctx, append([]string{"disable", "--now"}, stopped...)...)
+	}
 	// all scripts in one worker run (one per file made 140 runs for 70 jobs)
 	data, _ := json.Marshal(scripts)
 	if _, err := h.files(ctx, filesArgs{Account: a.Account, Req: WorkerReq{Op: "cron-scripts", Path: ".hz-cron", Data: data}}); err != nil {
@@ -60,7 +79,6 @@ func (h *Helper) cronApply(ctx context.Context, a cronArgs) (any, error) {
 		want[name] = j.Enabled
 	}
 	ents, _ := h.Sys.ReadDir(systemdDir)
-	prefix := "hz-cron-" + a.Account + "-"
 	for _, e := range ents {
 		n := e.Name()
 		base := strings.TrimSuffix(strings.TrimSuffix(n, ".timer"), ".service")
@@ -68,9 +86,7 @@ func (h *Helper) cronApply(ctx context.Context, a cronArgs) (any, error) {
 			continue
 		}
 		if _, ok := want[base]; !ok {
-			if strings.HasSuffix(n, ".timer") {
-				_ = h.systemctl(ctx, "disable", "--now", n)
-			}
+			// its timer was stopped above
 			_ = h.Sys.Remove(systemdDir + n)
 		}
 	}
@@ -84,7 +100,7 @@ func (h *Helper) cronApply(ctx context.Context, a cronArgs) (any, error) {
 	for name, enabled := range want {
 		if enabled {
 			on = append(on, name+".timer")
-		} else {
+		} else if !slices.Contains(stopped, name+".timer") {
 			off = append(off, name+".timer")
 		}
 	}

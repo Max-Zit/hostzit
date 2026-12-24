@@ -9,7 +9,7 @@
   <li>JSON, times in RFC 3339 UTC; lists with <code>?limit=</code> and <code>?cursor=</code>, answer <code>{"items": […], "next_cursor": "…"}</code>.</li>
   <li>Errors: <code>{"error": {"code": "invalid", "message": "…", "field": "domain"}}</code>.</li>
   <li><code>Idempotency-Key</code> on POST: a repeated request returns the first answer (24 hours).</li>
-  <li>Slow work answers <code>202</code> with a <code>job_id</code>; follow it at <code>GET /api/v1/jobs/{id}</code>. With four-eyes approval on, <code>terminate</code> answers <code>202</code> with <code>{"approval_id", "status": "pending_approval"}</code> instead: a second administrator approves it under <b>Approvals</b> (another such request meanwhile: <code>409</code>).</li>
+  <li>Slow work answers <code>202</code> with a <code>job_id</code>; follow it at <code>GET /api/v1/jobs/{id}</code> (<code>status</code>: <code>queued</code>, <code>running</code>, <code>done</code>, <code>problems</code> — finished, but the parts listed in <code>error</code> failed — or <code>failed</code>). With four-eyes approval on, <code>terminate</code> answers <code>202</code> with <code>{"approval_id", "status": "pending_approval"}</code> instead: a second administrator approves it under <b>Approvals</b> (another such request meanwhile: <code>409</code>).</li>
   <li><code>{id}</code> is the customer UUID, <code>ext:</code> + your own id, or the account name.</li>
 </ul>
 

@@ -2,6 +2,8 @@ package hosting
 
 import (
 	"fmt"
+	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -123,11 +125,8 @@ func siteBody(b *strings.Builder, s Site, root, sock string) {
 		// refused countries get 403; certificate checks always pass
 		w("    set $hz_geo $hz_geo_%d;\n    if ($uri ~ \"^/\\.well-known/acme-challenge/\") {\n        set $hz_geo 0;\n    }\n    if ($hz_geo) {\n        return 403;\n    }\n", s.ID)
 	}
-	for _, a := range s.IPAllow {
-		w("    allow %s;\n", a)
-	}
-	for _, a := range s.IPDeny {
-		w("    deny %s;\n", a)
+	for _, r := range accessRules(s.IPAllow, s.IPDeny) {
+		w("    %s %s;\n", r.verb, r.net)
 	}
 	if len(s.IPAllow) > 0 {
 		w("    deny all;\n")
@@ -349,4 +348,48 @@ func geoMap(s Site) string {
 	}
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// accessRule is one allow or deny line of a site.
+type accessRule struct{ verb, net string }
+
+// accessRules orders a site's allowed and blocked addresses for nginx,
+// where the first matching line decides: the most specific network first
+// (a single address before the network around it), a block before an
+// allow of the same size. So an address blocked inside an allowed network
+// is refused, and an address allowed inside a blocked network may come in.
+func accessRules(allow, deny []string) []accessRule {
+	type rule struct {
+		accessRule
+		bits int
+		deny bool
+	}
+	var list []rule
+	add := func(nets []string, verb string) {
+		for _, n := range nets {
+			bits := -1
+			if p, err := netip.ParsePrefix(n); err == nil {
+				bits = p.Bits()
+				if p.Addr().Is4() {
+					bits += 96 // compared with IPv6 on one scale
+				}
+			} else if _, err := netip.ParseAddr(n); err == nil {
+				bits = 128
+			}
+			list = append(list, rule{accessRule{verb, n}, bits, verb == "deny"})
+		}
+	}
+	add(deny, "deny")
+	add(allow, "allow")
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].bits != list[j].bits {
+			return list[i].bits > list[j].bits
+		}
+		return list[i].deny && !list[j].deny
+	})
+	out := make([]accessRule, len(list))
+	for i, r := range list {
+		out[i] = r.accessRule
+	}
+	return out
 }

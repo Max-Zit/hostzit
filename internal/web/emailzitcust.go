@@ -141,7 +141,7 @@ func (s *Server) resolveAllCustomers(ctx context.Context) {
 		s.ezMu.Unlock()
 		return
 	}
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return
 	}
@@ -394,6 +394,10 @@ func (s *Server) checkEmailZitLinks(ctx context.Context) {
 			s.setLinkState(ctx, l, "broken", msgLinkTokenGone)
 			continue
 		}
+		if msg := s.linkTokenOwnerProblem(ctx, l); msg != "" {
+			s.setLinkState(ctx, l, "broken", msg)
+			continue
+		}
 		state, msg := "", ""
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		st, _, err := s.emailzitDo(c, l, http.MethodGet, "/api/v1/customers/00000000-0000-0000-0000-000000000000", nil)
@@ -413,6 +417,27 @@ func (s *Server) checkEmailZitLinks(ctx context.Context) {
 
 // msgLinkTokenGone is shown on the page (translated) and in the notice.
 const msgLinkTokenGone = "HostZit's token for this EmailZit was revoked (My account → API tokens), so EmailZit can no longer write the mail records or check senders. Make a new pairing code in EmailZit and link again."
+
+// msgLinkTokenOwner is shown on the page (translated) and in the notice.
+const msgLinkTokenOwner = "The administrator who owns HostZit's token for this EmailZit is disabled or may no longer make changes, so EmailZit can no longer write the mail records. Enable the administrator again, or make a new pairing code in EmailZit and link again as another administrator."
+
+// linkTokenOwnerProblem tells why the owner of a paired link's token can
+// no longer use it ("" = fine): disabled, gone, or not allowed to write
+// (the link writes mail records with it).
+func (s *Server) linkTokenOwnerProblem(ctx context.Context, l EmailZitLink) string {
+	if !l.Paired || l.DNSTokenID == 0 {
+		return ""
+	}
+	t, err := s.store.APIToken(ctx, l.DNSTokenID)
+	if err != nil {
+		return ""
+	}
+	u, err := s.store.UserByID(ctx, t.UserID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (u.Disabled || !u.CanWrite()) {
+		return msgLinkTokenOwner
+	}
+	return ""
+}
 
 // linkTokenGone reports whether HostZit's own token of a paired link no
 // longer exists (revoked by hand under My account → API tokens).
@@ -537,4 +562,19 @@ func (s *Server) setCustomerLink(ctx context.Context, uuid, id string) bool {
 	}
 	_ = s.store.SetSetting(ctx, settingEmailZitCustomers, m)
 	return true
+}
+
+// linksOwnedBy names the EmailZit links whose HostZit token belongs to
+// the user (the administrator who paired them).
+func (s *Server) linksOwnedBy(ctx context.Context, userID int64) []string {
+	var out []string
+	for _, l := range s.emailzitLinks(ctx) {
+		if l.DNSTokenID == 0 {
+			continue
+		}
+		if t, err := s.store.APIToken(ctx, l.DNSTokenID); err == nil && t.UserID == userID {
+			out = append(out, l.Name())
+		}
+	}
+	return out
 }

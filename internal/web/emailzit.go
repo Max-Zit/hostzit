@@ -995,6 +995,14 @@ func (s *Server) apiLinkDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// linkOfTokenRef is linkOfToken for a token that may be nil.
+func (s *Server) linkOfTokenRef(ctx context.Context, t *store.APIToken) (EmailZitLink, bool) {
+	if t == nil {
+		return EmailZitLink{}, false
+	}
+	return s.linkOfToken(ctx, t.ID)
+}
+
 // linkOfToken is the link an hzt_ token was handed to.
 func (s *Server) linkOfToken(ctx context.Context, tokenID int64) (EmailZitLink, bool) {
 	for _, l := range s.emailzitLinks(ctx) {

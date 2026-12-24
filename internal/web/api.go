@@ -166,11 +166,20 @@ func (s *Server) apiTokenUser(w http.ResponseWriter, r *http.Request, tok string
 		if errors.Is(err, store.ErrTokenExpired) {
 			code, msg = "expired_token", "the API token has expired"
 		}
+		_, isLink := s.linkOfTokenRef(ctx, t)
 		switch {
 		case errors.Is(err, store.ErrTokenOwner):
 			// a real token of a FullZit connection whose approver is no
 			// longer an administrator: not a guess, not counted
 			s.log.Warn("FullZit connection token of a former administrator", "ip", ip)
+		case isLink:
+			// the token of an EmailZit link (its owner disabled, or it ran
+			// out): EmailZit keeps sending it, which must never block its
+			// address; the link's check shows the cause
+			s.log.Warn("EmailZit link token refused", "ip", ip, "error", code)
+		case errors.Is(err, store.ErrTokenOwnerDisabled):
+			// a real token of a disabled administrator: not a guess
+			s.log.Warn("API token of a disabled user", "ip", ip)
 		case trusted:
 			s.apiClientLimit.fail(ip)
 			s.log.Warn("wrong API token from a trusted API client", "ip", ip, "error", code)

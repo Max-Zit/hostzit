@@ -82,6 +82,9 @@ func (s *Server) sendMail(ctx context.Context, to []string, subject, body string
 	if m.Host == "" || len(to) == 0 {
 		return nil
 	}
+	if s.mailHook != nil {
+		return s.mailHook(ctx, to, subject, body)
+	}
 	pw, _ := s.store.OpenSecret("mail.password", m.Password)
 	addr := net.JoinHostPort(m.Host, strconv.Itoa(m.Port))
 	d := net.Dialer{Timeout: 20 * time.Second}
@@ -136,7 +139,10 @@ func (s *Server) sendMail(ctx context.Context, to []string, subject, body string
 	return c.Quit()
 }
 
-// notify sends a notice once per day per key.
+// notify sends a notice once per day per key. Every address gets its own
+// message (one refused address, such as a customer's mailbox that no
+// longer exists, must not keep the administrators from theirs); when
+// nobody got it, the day's key is released so the next check tries again.
 func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subject, body string) {
 	m := s.mailSettings(ctx)
 	if slices.Contains(m.Off, noticeKind(key)) {
@@ -147,13 +153,18 @@ func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subj
 	if (m.Host == "" && !channels) || !s.store.NoticeDue(ctx, key, 24*time.Hour) {
 		return
 	}
+	delivered := 0
 	if m.Host != "" {
 		to := append([]string(nil), m.Admins...)
-		if c != nil && m.Customer && c.Email != "" {
+		if c != nil && m.Customer && c.Email != "" && !slices.Contains(to, c.Email) {
 			to = append(to, c.Email)
 		}
-		if err := s.sendMail(ctx, to, subject, body); err != nil {
-			s.log.Warn("notification not sent", "subject", subject, "err", err)
+		for _, t := range to {
+			if err := s.sendMail(ctx, []string{t}, subject, body); err != nil {
+				s.log.Warn("notification not sent", "subject", subject, "to", t, "err", err)
+				continue
+			}
+			delivered++
 		}
 	}
 	if channels {
@@ -161,15 +172,20 @@ func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subj
 		if c != nil {
 			customer = c.Username
 		}
-		if err := s.sendChannels(ctx, key, customer, subject, body); err != nil {
+		n, err := s.sendChannelsCount(ctx, key, customer, subject, body)
+		if err != nil {
 			s.log.Warn("notification not sent to a channel", "subject", subject, "err", err)
 		}
+		delivered += n
+	}
+	if delivered == 0 {
+		_ = s.store.ReleaseNotice(context.WithoutCancel(ctx), key)
 	}
 }
 
 // checkNotices looks for things to tell (called after usage samples).
 func (s *Server) checkNotices(ctx context.Context) {
-	list, err := s.store.Customers(ctx, store.CustomerFilter{Status: store.StatusActive})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{Status: store.StatusActive})
 	if err != nil {
 		return
 	}

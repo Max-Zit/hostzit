@@ -81,18 +81,47 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 	} else if _, err := h.Sys.Run(ctx, nil, "usermod", "-G", groups, a.Name); err != nil {
 		return nil, err
 	}
+	// a suspension takes effect first: the marker the mailer reads (it
+	// refuses the account's mail from now on), the lock, then every unit,
+	// timer and process of the account; nothing later (a home folder that
+	// cannot be made, a missing PHP version) may leave the account running
+	var warnings []string
 	if a.Suspended {
-		if _, err := h.Sys.Run(ctx, nil, "usermod", "-L", "-e", "1", a.Name); err != nil {
+		if err := h.writeAccountFile(a); err != nil {
 			return nil, err
 		}
+		if _, err := h.Sys.Run(ctx, nil, "usermod", "-L", "-e", "1", a.Name); err != nil {
+			warnings = append(warnings, "lock: "+err.Error())
+		}
+		h.stopAccountUnits(ctx, a.Name)
 		_, _ = h.Sys.Run(ctx, nil, "pkill", "-KILL", "-u", a.Name)
 	} else {
 		_, _ = h.Sys.Run(ctx, nil, "usermod", "-e", "", a.Name)
 		_, _ = h.Sys.Run(ctx, nil, "usermod", "-U", a.Name) // fails harmlessly while no password is set
 	}
 
+	// limits next (slice, user slice, disk quota): a later error must not
+	// keep the old, higher limits of a package that was lowered
+	limits := map[string]string{}
+	if limits[systemdDir+hosting.SliceName(a.Name)], err = hosting.SliceUnit(a); err != nil {
+		return nil, err
+	}
+	if limits[systemdDir+"user-"+strconv.Itoa(uid)+".slice.d/50-hostzit.conf"], err = hosting.UserSliceDropIn(a); err != nil {
+		return nil, err
+	}
+	for _, name := range hosting.SortedNames(limits) {
+		if err := h.Sys.WriteFile(name, []byte(limits[name]), 0o644, 0, 0); err != nil {
+			return nil, err
+		}
+	}
+	if err := h.systemctl(ctx, "daemon-reload"); err != nil {
+		return nil, err
+	}
+
 	// Home: only the top folders, owned by the account (the sites folder by
-	// the web group so nginx can read static files; nobody else can).
+	// the web group so nginx can read static files; nobody else can). A
+	// folder that cannot be made (e.g. the account put a file in its
+	// place) is a warning: the rest of the account is still applied.
 	home := hosting.HomeDir(a.Name)
 	if !newUser && !h.Sys.Exists(home) {
 		newUser = true
@@ -104,9 +133,10 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 			gid = webGID
 		}
 		if err := h.Sys.Mkdir(p, os.FileMode(d.Mode), uid, gid); err != nil {
-			return nil, fmt.Errorf("home %s: %w", p, err)
+			warnings = append(warnings, fmt.Sprintf("home %s: %v", p, err))
 		}
 	}
+	quota := h.setQuota(ctx, a)
 	if err := h.Sys.Mkdir("/var/lib/hostzit/tmp", 0o711, 0, 0); err != nil {
 		return nil, err
 	}
@@ -120,8 +150,8 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 	if err := h.Sys.Mkdir(SpoolRoot+"/"+a.Name, 0o700, uid, uid); err != nil {
 		return nil, err
 	}
-	if lb, err := json.Marshal(a); err == nil {
-		if err := h.Sys.WriteFile(accountsDir+"/"+a.Name+".json", lb, 0o600, 0, 0); err != nil {
+	if !a.Suspended {
+		if err := h.writeAccountFile(a); err != nil {
 			return nil, err
 		}
 	}
@@ -135,14 +165,8 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 		return nil, fmt.Errorf("cage: %w", err)
 	}
 
-	// systemd: slice, cage mounts, PHP masters.
+	// systemd: cage mounts, PHP masters (the slice is written above).
 	files := map[string]string{}
-	if files[systemdDir+hosting.SliceName(a.Name)], err = hosting.SliceUnit(a); err != nil {
-		return nil, err
-	}
-	if files[systemdDir+"user-"+strconv.Itoa(uid)+".slice.d/50-hostzit.conf"], err = hosting.UserSliceDropIn(a); err != nil {
-		return nil, err
-	}
 	if files[systemdDir+hosting.CageUnitName(a.Name)], err = hosting.CageUnit(a); err != nil {
 		return nil, err
 	}
@@ -213,8 +237,43 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 	if err := h.applyApps(ctx, a); err != nil {
 		return nil, fmt.Errorf("applications: %w", err)
 	}
-	quota := h.setQuota(ctx, a)
-	return map[string]any{"uid": uid, "created": newUser, "quota": quota}, nil
+	return map[string]any{"uid": uid, "created": newUser, "quota": quota, "warnings": warnings}, nil
+}
+
+// writeAccountFile writes the account's file the mailer reads (limits and
+// the suspension).
+func (h *Helper) writeAccountFile(a hosting.Account) error {
+	lb, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return h.Sys.WriteFile(accountsDir+"/"+a.Name+".json", lb, 0o600, 0, 0)
+}
+
+// stopAccountUnits stops everything of a suspended account that runs on
+// its own: the scheduled jobs' timers (disabled, so a reboot does not
+// start them), PHP, Redis, applications and their sockets, then the whole
+// slice (whatever else still runs in it).
+func (h *Helper) stopAccountUnits(ctx context.Context, account string) {
+	ents, _ := h.Sys.ReadDir(systemdDir)
+	var timers, units []string
+	for _, e := range ents {
+		n := e.Name()
+		switch {
+		case strings.HasPrefix(n, "hz-cron-"+account+"-") && strings.HasSuffix(n, ".timer"):
+			timers = append(timers, n)
+		case strings.HasPrefix(n, "hz-php-"+account+"-") && strings.HasSuffix(n, ".service"),
+			n == hosting.RedisUnitName(account), isAppUnit(n, account), isAppProxyUnit(n, account):
+			units = append(units, n)
+		}
+	}
+	if len(timers) > 0 {
+		_ = h.systemctl(ctx, append([]string{"disable", "--now"}, timers...)...)
+	}
+	if len(units) > 0 {
+		_ = h.systemctl(ctx, append([]string{"stop"}, units...)...)
+	}
+	_ = h.systemctl(ctx, "stop", hosting.SliceName(account))
 }
 
 // setQuota applies the disk limits when quotas are active ("" = applied).

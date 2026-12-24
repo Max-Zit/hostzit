@@ -33,6 +33,8 @@ type Store struct {
 	db  *pgxpool.Pool
 	box *box
 	now func() time.Time
+	// page: customers per query of AllCustomers (0 = 1000)
+	page int
 }
 
 // Open connects to PostgreSQL and applies pending migrations.

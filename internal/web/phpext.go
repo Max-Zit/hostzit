@@ -115,7 +115,7 @@ func (s *Server) handlePHPExtSave(w http.ResponseWriter, r *http.Request) {
 
 // reapplyAll applies every active account again (new PHP extensions).
 func (s *Server) reapplyAll(ctx context.Context, by string) {
-	list, err := s.store.Customers(ctx, store.CustomerFilter{Status: store.StatusActive})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{Status: store.StatusActive})
 	if err != nil {
 		return
 	}
