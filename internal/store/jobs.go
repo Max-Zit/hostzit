@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,10 +30,20 @@ func (s *Store) CreateJob(ctx context.Context, kind string, customerID *int64, d
 	return j, err
 }
 
+// JobProblems ends a job as "problems": the work ran to its end, but the
+// listed parts failed (an import whose databases did not all load).
+type JobProblems struct{ Problems []string }
+
+func (e *JobProblems) Error() string { return "done with problems: " + strings.Join(e.Problems, "; ") }
+
 // FinishJob stores the outcome.
 func (s *Store) FinishJob(ctx context.Context, id string, jobErr error) error {
 	st, msg := "done", ""
-	if jobErr != nil {
+	var p *JobProblems
+	switch {
+	case errors.As(jobErr, &p):
+		st, msg = "problems", truncate(strings.Join(p.Problems, "; "), 1000)
+	case jobErr != nil:
 		st, msg = "failed", truncate(jobErr.Error(), 1000)
 	}
 	_, err := s.db.Exec(ctx, `UPDATE jobs SET status=$2, error=$3, finished_at=$4 WHERE id=$1`, id, st, msg, s.now())

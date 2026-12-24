@@ -2,10 +2,17 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/max-zit/hostzit/internal/store"
@@ -74,5 +81,195 @@ func TestSetStatusContinuesAfterAccountError(t *testing.T) {
 	}
 	if sc.called(`site.apply`) == 0 || sc.called(`cron.apply {"account":"shop"`) != 1 {
 		t.Fatalf("sites or cron skipped: %v", sc.calls)
+	}
+}
+
+// opHelper answers chosen helper operations itself (answer reports whether
+// it did) and passes the rest on.
+type opHelper struct {
+	next   Helper
+	mu     sync.Mutex
+	calls  []string
+	answer func(op, args string, result any) (bool, error)
+}
+
+func (o *opHelper) CallAs(ctx context.Context, by, reqID, op string, args, result any) error {
+	b, _ := json.Marshal(args)
+	o.mu.Lock()
+	o.calls = append(o.calls, op+" "+string(b))
+	o.mu.Unlock()
+	if o.answer != nil {
+		if done, err := o.answer(op, string(b), result); done {
+			return err
+		}
+	}
+	return o.next.CallAs(ctx, by, reqID, op, args, result)
+}
+
+func (o *opHelper) called(prefix string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, c := range o.calls {
+		if strings.HasPrefix(c, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// R-V4: a database that does not load makes the import "done with
+// problems"; the unpacked archive stays; the job is stored so.
+func TestImportDatabaseFailureIsAProblem(t *testing.T) {
+	e, _, _, _ := logicEnv(t)
+	ctx := context.Background()
+	oh := &opHelper{next: e.hp, answer: func(op, args string, result any) (bool, error) {
+		switch {
+		case op == "import.stage":
+			return true, nil
+		case op == "db.import":
+			return true, errors.New("this database dump is not imported: the dump switches to another database")
+		case op == "files" && strings.Contains(args, `"op":"list"`):
+			return true, nil
+		case op == "files" && strings.Contains(args, `"op":"delete"`):
+			return true, nil
+		}
+		return false, nil
+	}}
+	e.srv.help = oh
+	m := &Manifest{Product: "hostzit", Package: "p", Customer: map[string]string{"username": "moved"}, Databases: []string{"moved_wp"}}
+	rep, c, err := e.srv.importHostZit(ctx, "test", "hostzit-20261224-101010-abcdef.tar.gz", "moved", 0, m)
+	if err != nil || c == nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0], "moved_wp") {
+		t.Fatalf("problems %v", rep.Problems)
+	}
+	if oh.called(`files {"account":"moved","req":{"op":"delete"`) {
+		t.Fatal("the unpacked archive was deleted although a database did not load")
+	}
+	var p *store.JobProblems
+	if !errors.As(rep.result(), &p) {
+		t.Fatalf("result %v", rep.result())
+	}
+	j, _ := e.st.CreateJob(ctx, "import.hostzit", nil, "x")
+	if err := e.st.FinishJob(ctx, j.ID, rep.result()); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ = e.st.JobByID(ctx, j.ID); j.Status != "problems" || !strings.Contains(j.Error, "moved_wp") {
+		t.Fatalf("job %+v", j)
+	}
+	// without problems the archive is removed
+	oh.answer = func(op, args string, result any) (bool, error) {
+		switch {
+		case op == "import.stage", op == "db.import", op == "files" && (strings.Contains(args, `"op":"list"`) || strings.Contains(args, `"op":"delete"`)):
+			return true, nil
+		}
+		return false, nil
+	}
+	m.Customer["username"], m.Databases = "moved2", []string{"moved2_wp"}
+	if rep, _, err = e.srv.importHostZit(ctx, "test", "hostzit-20261224-101010-abcdef.tar.gz", "moved2", 0, m); err != nil || len(rep.Problems) != 0 {
+		t.Fatal(err, rep.Problems)
+	}
+	if !oh.called(`files {"account":"moved2","req":{"op":"delete"`) {
+		t.Fatal("archive kept without problems")
+	}
+}
+
+// fakeTarget is a HostZit target for moves: it records the tokens it
+// received and finishes the import with the given job status.
+func fakeTarget(t *testing.T, jobStatus string, tokens *[]string, mu *sync.Mutex) (*httptest.Server, string) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		*tokens = append(*tokens, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/v1/zit/info":
+			_, _ = w.Write([]byte(`{"product":"hostzit","version":"0.15.0"}`))
+		case r.URL.Path == "/api/v1/packages":
+			_, _ = w.Write([]byte(`{"items":[{"slug":"p"}]}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v1/customers/"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+		case strings.HasSuffix(r.URL.Path, "/import"):
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"job_id":"j1"}`))
+		case r.URL.Path == "/api/v1/jobs/j1":
+			_, _ = w.Write([]byte(`{"status":"` + jobStatus + `","error":"database shop_wp: import failed"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	sum := sha256.Sum256(ts.Certificate().Raw)
+	return ts, hex.EncodeToString(sum[:])
+}
+
+// R-S9: the token goes to the target only after the administrator
+// confirmed the fingerprint; a changed certificate is refused.
+func TestTransferFingerprintBeforeToken(t *testing.T) {
+	_, a, c, _ := logicEnv(t)
+	var mu sync.Mutex
+	var seen []string
+	ts, fp := fakeTarget(t, "done", &seen, &mu)
+	path := "/customers/" + strconv.FormatInt(c.ID, 10) + "/transfer/check"
+	st, page, _ := a.post(path, url.Values{"url": {ts.URL}, "token": {"hzt_secret"}, "suspend": {"1"}})
+	if st != http.StatusOK || !strings.Contains(page, fp) || !strings.Contains(page, "The fingerprint is right") {
+		t.Fatalf("step 1: %d %s", st, firstLine(page))
+	}
+	mu.Lock()
+	n := len(seen)
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the target got requests before the confirmation: %v", seen)
+	}
+	// a fingerprint that is not the target's: refused, still no token
+	st, _, loc := a.post(path, url.Values{"url": {ts.URL}, "token": {"hzt_secret"}, "fingerprint": {strings.Repeat("ab", 32)}})
+	if st != http.StatusSeeOther || flashErr(a, loc) == "" {
+		t.Fatalf("wrong fingerprint: %d %s", st, loc)
+	}
+	mu.Lock()
+	n = len(seen)
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the token went to an unconfirmed target: %v", seen)
+	}
+	// confirmed: now the checks run with the token
+	st, page, _ = a.post(path, url.Values{"url": {ts.URL}, "token": {"hzt_secret"}, "fingerprint": {fp}, "suspend": {"1"}})
+	if st != http.StatusOK || !strings.Contains(page, "/transfer\"") || !strings.Contains(page, "0.15.0") {
+		t.Fatalf("step 2: %d %s", st, firstLine(page))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 || !strings.Contains(seen[0], "Bearer hzt_secret") {
+		t.Fatalf("calls %v", seen)
+	}
+}
+
+// R-V4: a target that finished "with problems" never gets the source
+// account suspended.
+func TestTransferProblemsKeepsSourceRunning(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the target's job")
+	}
+	e, _, c, _ := logicEnv(t)
+	var mu sync.Mutex
+	var seen []string
+	ts, fp := fakeTarget(t, "problems", &seen, &mu)
+	e.srv.help = &opHelper{next: e.hp, answer: func(op, args string, result any) (bool, error) {
+		switch op {
+		case "backup.transfer":
+			return true, json.Unmarshal([]byte(`{"name":"hostzit-20261224-101010-abcdef.tar.gz"}`), result)
+		case "transfer.send":
+			return true, nil
+		}
+		return false, nil
+	}}
+	err := e.srv.transferAccount(context.Background(), "test", c, ts.URL, "hzt_secret", fp, true)
+	var p *store.JobProblems
+	if !errors.As(err, &p) || !strings.Contains(err.Error(), "not suspended") {
+		t.Fatalf("err %v", err)
+	}
+	if x, _ := e.st.CustomerByID(context.Background(), c.ID); x.Status != store.StatusActive {
+		t.Fatalf("source suspended: %s", x.Status)
 	}
 }

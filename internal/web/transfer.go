@@ -139,7 +139,10 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: ".hz-import"}}, &top); err != nil {
 		return rep, c, err
 	}
-	_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: "."}}, &home)
+	if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: "."}}, &home); err != nil {
+		rep.problem("the home folder could not be listed, files were not moved: " + storeErr(err))
+		top.Files = nil
+	}
 	exists := map[string]bool{}
 	for _, f := range home.Files {
 		exists[f.Name] = f.Dir
@@ -157,7 +160,7 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 		isDir, there := exists[f.Name]
 		if !there {
 			if err := mv(src, f.Name); err != nil {
-				rep.Notes = append(rep.Notes, f.Name+": "+storeErr(err))
+				rep.problem(f.Name + ": " + storeErr(err))
 			}
 			continue
 		}
@@ -166,10 +169,13 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 			continue
 		}
 		var sub helper.WorkerResp
-		_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: src}}, &sub)
+		if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: src}}, &sub); err != nil {
+			rep.problem(f.Name + ": the folder could not be listed, its files were not moved: " + storeErr(err))
+			continue
+		}
 		for _, g := range sub.Files {
 			if err := mv(src+"/"+g.Name, f.Name+"/"+g.Name); err != nil {
-				rep.Notes = append(rep.Notes, f.Name+"/"+g.Name+": "+storeErr(err))
+				rep.problem(f.Name + "/" + g.Name + ": " + storeErr(err))
 			}
 		}
 	}
@@ -183,19 +189,19 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	for _, db := range m.Databases {
 		name := rename(db)
 		if !hosting.ValidDatabase(c.Username, name) {
-			rep.Notes = append(rep.Notes, "database "+db+": name not allowed")
+			rep.problem("database " + db + ": name not allowed")
 			continue
 		}
 		if err := s.store.AddDatabase(ctx, c.ID, name); err != nil {
-			rep.Notes = append(rep.Notes, "database "+name+": "+storeErr(err))
+			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
 		if err := s.call(ctx, by, "db.create", map[string]string{"account": c.Username, "name": name}, nil); err != nil {
-			rep.Notes = append(rep.Notes, "database "+name+": "+storeErr(err))
+			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
 		if err := s.call(ctx, by, "db.import", map[string]string{"account": c.Username, "db": name, "file": ".hz-import/mysql-" + db + ".sql"}, nil); err != nil {
-			rep.Notes = append(rep.Notes, "database "+name+": "+storeErr(err))
+			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
 		rep.DBs++
@@ -219,7 +225,7 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 			rep.Notes = append(rep.Notes, "database user "+name+" got a new password")
 		}
 		if err := s.call(ctx, by, "db.user", args, nil); err != nil {
-			rep.Notes = append(rep.Notes, "database user "+name+": "+storeErr(err))
+			rep.problem("database user " + name + ": " + storeErr(err))
 			continue
 		}
 		_ = s.store.SaveDBUser(ctx, c.ID, name, dbs)
@@ -324,7 +330,12 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	if oldUser != "" && oldUser != c.Username && rep.DBs > 0 {
 		rep.Notes = append(rep.Notes, "The account name changed from "+oldUser+" to "+c.Username+": update the database names in the websites' configuration.")
 	}
-	_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "delete", Path: ".hz-import"}}, nil)
+	if len(rep.Problems) == 0 {
+		_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "delete", Path: ".hz-import"}}, nil)
+	} else {
+		// what did not load (a database dump, files) stays for a second try
+		rep.Notes = append(rep.Notes, "The unpacked archive stays in ~/.hz-import of the account until the problems are solved.")
+	}
 	s.kickCerts()
 	return rep, c, nil
 }
@@ -433,7 +444,7 @@ func (s *Server) apiTransferImport(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		_ = s.store.Audit(ctx, by, "local", "transfer.import", "customer:"+c.Username, importSummary(name, c.Username, rep))
-		return nil
+		return rep.result()
 	})
 	if err != nil {
 		apiFail(w, err)
@@ -494,6 +505,9 @@ type transferData struct {
 	Trusted     bool
 	Version     string
 	Suspend     bool
+	// Confirmed: the administrator confirmed the fingerprint and the
+	// target was checked with the token
+	Confirmed bool
 }
 
 // targetCall calls the target's API.
@@ -553,6 +567,19 @@ func (s *Server) handleTransferCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Fingerprint, d.Trusted = fp, trusted
+	// the fingerprint first: the token goes to the target only after the
+	// administrator confirmed this certificate (a wrong address or a
+	// certificate of someone else never sees it)
+	confirmed := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(r.FormValue("fingerprint")), ":", ""))
+	if confirmed == "" {
+		s.render(w, r, http.StatusOK, "transfer", &Page{Title: "Move to another server", Nav: "customers", Crumb: "Customers", CrumbURL: "/customers", Data: d})
+		return
+	}
+	if confirmed != fp {
+		s.redirectErr(w, r, back, "The target's certificate changed since you confirmed it. Check the target again.")
+		return
+	}
+	d.Confirmed = true
 	var info map[string]any
 	if err := targetCall(ctx, base, d.Token, fp, http.MethodGet, "/api/v1/zit/info", nil, &info); err != nil {
 		s.redirectErr(w, r, back, err.Error())
@@ -660,6 +687,15 @@ func (s *Server) transferAccount(ctx context.Context, by string, c *store.Custom
 				}
 			}
 			return nil
+		case "problems":
+			// the account is there, but parts failed (a database that did
+			// not load): the account here keeps running, never suspended
+			_ = s.store.Audit(ctx, by, "local", "transfer.done", "customer:"+c.Username, "moved to "+base+" with problems: "+job.Error)
+			msg := "the target imported the account with problems: " + job.Error
+			if suspend {
+				msg += "; the account here was not suspended"
+			}
+			return &store.JobProblems{Problems: []string{msg}}
 		case "failed":
 			return errors.New("the target could not import the account: " + job.Error)
 		}

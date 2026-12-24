@@ -130,3 +130,63 @@ func TestCronApplyStopsTimersFirst(t *testing.T) {
 		t.Fatalf("timer 1 handled %d times: %v", n, fr.calls)
 	}
 }
+
+// R-V4: db.import (moves, cPanel and HostZit imports) checks the dump like
+// a restore point: owners of the account load through a copy of root's with
+// the SET USER user and an owner check afterwards; anything else is refused
+// before a database user is made.
+func TestDBImportDefiners(t *testing.T) {
+	setup := func(dump string) (*Helper, *fakeRun, string) {
+		h, fr, root, _ := newTest(t)
+		fr.users["passwd:shop"] = "shop:x:1000005:1000005::/home/shop:/bin/bash"
+		_ = os.MkdirAll(filepath.Join(root, "var/lib/hostzit/cages/shop/.hz"), 0o755)
+		fr.out = map[string]string{"/usr/bin/cat -- /home/shop/.hz-import/mysql-shop_wp.sql": dump}
+		return h, fr, root
+	}
+	args := dbImportArgs{Account: "shop", DB: "shop_wp", File: ".hz-import/mysql-shop_wp.sql"}
+
+	h, fr, root := setup(definerDump)
+	if r := call(t, h, "db.import", args); !r.OK {
+		t.Fatalf("own owners: %+v", r)
+	}
+	if !fr.has("GRANT SET USER ON *.* TO 'hzq_shop_") || !fr.has("TRIGGER_SCHEMA='shop_wp'") || !fr.has("DROP USER IF EXISTS 'hzq_shop_") {
+		t.Fatalf("calls %v", fr.calls)
+	}
+	loaded := false
+	fr.mu.Lock()
+	for i, c := range fr.argv {
+		if strings.HasPrefix(c, "/usr/bin/mariadb --defaults-file=/var/lib/hostzit/private/.hzq-") {
+			if !strings.Contains(c, " --sandbox ") || !strings.Contains(c, "--local-infile=0") || fr.stdin[i] != definerDump {
+				t.Errorf("client %q input %q", c, fr.stdin[i])
+			}
+			loaded = true
+		}
+	}
+	fr.mu.Unlock()
+	if !loaded {
+		t.Fatalf("not loaded: %v", fr.argv)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(root, "var/lib/hostzit/private")); len(ents) != 0 {
+		t.Fatalf("copy left behind: %v", ents)
+	}
+
+	// a plain dump keeps the cage client without SET USER
+	h, fr, _ = setup("CREATE TABLE t (a int);\n")
+	if r := call(t, h, "db.import", args); !r.OK || fr.has("SET USER") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") {
+		t.Fatalf("plain: %+v %v", r, fr.calls)
+	}
+
+	// root as an owner, another database: refused, no user made
+	for _, dump := range []string{
+		strings.Replace(definerDump, "`shop_app`@`localhost`*/ /*!50003 TRIGGER", "`root`@`localhost`*/ /*!50003 TRIGGER", 1),
+		"CREATE TABLE t (a int);\nUSE `other_wp`;\n",
+	} {
+		h, fr, _ = setup(dump)
+		if r := call(t, h, "db.import", args); r.OK || !strings.Contains(r.Error, "not imported") {
+			t.Fatalf("refused dump: %+v", r)
+		}
+		if fr.has("CREATE USER") || fr.has("/usr/bin/mariadb") {
+			t.Fatalf("something done: %v", fr.calls)
+		}
+	}
+}
