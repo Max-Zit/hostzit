@@ -223,6 +223,9 @@ func workerDo(home string, r WorkerReq) (WorkerResp, error) {
 		}
 		return WorkerResp{}, cleanErr(os.Rename(p, to), home)
 	case "chmod":
+		if p == home {
+			return WorkerResp{}, errors.New("the permissions of the home folder cannot be changed")
+		}
 		m, err := strconv.ParseUint(r.Mode, 8, 32)
 		if err != nil || m > 0o777 {
 			return WorkerResp{}, errors.New("the permissions must be octal, e.g. 644")

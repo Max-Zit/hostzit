@@ -418,7 +418,7 @@ func TestWorker(t *testing.T) {
 	if r := do(WorkerReq{Op: "list", Path: "sites/a.com/public"}); len(r.Files) != 2 {
 		t.Fatal(r)
 	}
-	for _, bad := range []WorkerReq{{Op: "read", Path: "../etc/passwd"}, {Op: "delete", Path: ""}, {Op: "rename", Path: "sites", To: "../x"}, {Op: "chmod", Path: "sites", Mode: "4755"}, {Op: "nope"}} {
+	for _, bad := range []WorkerReq{{Op: "read", Path: "../etc/passwd"}, {Op: "delete", Path: ""}, {Op: "rename", Path: "sites", To: "../x"}, {Op: "chmod", Path: "sites", Mode: "4755"}, {Op: "chmod", Path: "", Mode: "0"}, {Op: "chmod", Path: "sites/..", Mode: "700"}, {Op: "nope"}} {
 		if r := do(bad); r.OK {
 			t.Errorf("%+v accepted", bad)
 		}
