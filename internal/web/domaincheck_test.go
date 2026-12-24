@@ -155,7 +155,7 @@ func TestDomainOwnershipCheck(t *testing.T) {
 		t.Fatalf("open the customer panel: %d %s", st, sso)
 	}
 	d := e.client(e.panel.URL)
-	if st, _, _ := d.get(mustURL(sso).Path); st != http.StatusSeeOther {
+	if st, body, _ := d.get(mustURL(sso).Path); st != http.StatusOK || !strings.Contains(body, `http-equiv="refresh"`) {
 		t.Fatal("sso link refused")
 	}
 	for _, dom := range []string{"old.hostzit.test", "unproven.example.org"} {

@@ -186,9 +186,17 @@ func (s *Server) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
 	// have seen (accounts from a cPanel import get a random one and arrive
 	// through a one-time link): it is not asked for
 	if !u.MustChangePassword {
-		if _, err := s.store.CheckPassword(r.Context(), u.Username, r.FormValue("current")); err != nil {
-			s.guard.fail(r.Context(), clientIP(r), u.Username, "password change")
+		// blocked or throttled: refused before the password is checked
+		if s.guardBlocked(r, u) {
+			s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, errStepUpBlocked.Error())
+			return
+		}
+		if err := s.verifyOwnPassword(r, u, r.FormValue("current")); errors.Is(err, errWrongPassword) {
+			s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "password change")
 			s.showAccount(w, r, http.StatusBadRequest, &accountData{}, "The current password is wrong.")
+			return
+		} else if err != nil {
+			s.showAccount(w, r, s.refusalStatus(w, err), &accountData{}, err.Error())
 			return
 		}
 	} else if x := sessionFrom(r); x != nil && x.ActingAdmin != "" {
@@ -217,6 +225,11 @@ func (s *Server) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
 // authenticator code, so a forgotten open browser is not enough.
 func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	// blocked or throttled: refused before the code is checked
+	if s.guardBlocked(r, u) {
+		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, errStepUpBlocked.Error())
+		return
+	}
 	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -227,7 +240,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
 	}
 	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Username, "recovery codes")
+		s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "recovery codes")
 		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, "The code is wrong or was already used.")
 		return
 	}

@@ -96,3 +96,46 @@ func TestQR(t *testing.T) {
 		t.Fatalf("qr: %v", err)
 	}
 }
+
+// R-V7: at most MaxConcurrentHashes argon2id computations at once; a
+// password check that finds no free slot in time gives up with ErrBusy,
+// a new hash waits.
+func TestHashSlots(t *testing.T) {
+	h, err := HashPassword("correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := verifyWait
+	verifyWait = 50 * time.Millisecond
+	t.Cleanup(func() { verifyWait = old })
+	release := TakeSlotsForTesting(MaxConcurrentHashes)
+	if _, err := VerifyPassword(h, "correct horse battery"); err != ErrBusy {
+		t.Fatalf("all slots taken: %v", err)
+	}
+	if err := BurnTime("x"); err != ErrBusy {
+		t.Fatalf("BurnTime with all slots taken: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = HashPassword("another password 1")
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("a hash ran although all slots were taken")
+	case <-time.After(100 * time.Millisecond):
+	}
+	start := time.Now()
+	WaitLikeVerify() // takes no slot
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("WaitLikeVerify took too long")
+	}
+	release()
+	<-done
+	if ok, err := VerifyPassword(h, "correct horse battery"); !ok || err != nil {
+		t.Fatalf("after release: %v %v", ok, err)
+	}
+	if len(hashSlots) != 0 {
+		t.Fatalf("%d slots still taken", len(hashSlots))
+	}
+}
