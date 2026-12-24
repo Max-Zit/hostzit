@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -352,5 +353,28 @@ func TestImportPruneKeepsFreshCopies(t *testing.T) {
 	}
 	if _, err := os.Stat(p); err != nil {
 		t.Fatal("a fresh copy with an old modification time was deleted")
+	}
+}
+
+// /home as a link: the read-only view shows under the resolved path and is
+// found there; a missing view or an unresolvable home still fails.
+func TestReadOnlyHomeSymlinkedHome(t *testing.T) {
+	line := func(target, opts string) string {
+		return "36 35 98:0 / " + target + " " + opts + " master:1 - ext4 /dev/root rw,errors=continue\n"
+	}
+	resolve := func(p string) (string, error) { return strings.Replace(p, "/home/", "/srv/home/", 1), nil }
+	info := line("/", "rw") + line("/srv/home/shop", "ro,nosuid,nodev,noexec,nosymfollow")
+	if err := roHomeCheck(strings.NewReader(info), "/home/shop", resolve); err != nil {
+		t.Fatalf("linked /home: %v", err)
+	}
+	if err := roHomeCheck(strings.NewReader(line("/", "rw")), "/home/shop", resolve); err == nil {
+		t.Fatal("missing view accepted")
+	}
+	if err := roHomeCheck(strings.NewReader(info), "/home/shop", func(string) (string, error) { return "", errors.New("gone") }); err == nil {
+		t.Fatal("unresolvable home accepted")
+	}
+	same := func(p string) (string, error) { return p, nil }
+	if err := roHomeCheck(strings.NewReader(line("/", "rw")+line("/home/shop", "ro,nosymfollow")), "/home/shop", same); err != nil {
+		t.Fatalf("plain /home: %v", err)
 	}
 }
