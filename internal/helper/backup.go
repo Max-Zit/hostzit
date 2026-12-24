@@ -233,13 +233,15 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	home := hosting.HomeDir(a.Account)
 	// the dump is read as the account in its cage (never by root through a
 	// link the account placed) and checked like a restore point's dump
-	// (dumpscan.go). A dump that switches database is not loaded, and
-	// neither is one with owners (DEFINER) of views, triggers or routines,
-	// whoever they are: the dump is written by the customer (an archive of
+	// (dumpscan.go). A dump that switches database is not loaded. Owners
+	// (DEFINER) of views, triggers, routines and events, whoever they are,
+	// are never loaded: the dump is written by the customer (an archive of
 	// another server, or the customer's own), and a loader that may name
 	// owners (SET USER) turns dynamic SQL or a trigger in it into rights
-	// of another user. Such objects are made by hand in the database
-	// manager, where everything is owned by the customer's own user.
+	// of another user. Those objects are left out of a copy that is loaded
+	// instead (dumpfilter.go), and made by hand in the database manager,
+	// where everything is owned by the customer's own user; a dump whose
+	// owners stand anywhere else is refused as a whole.
 	catArgv := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), "/usr/bin/cat", "--", home+"/"+rel)
 	scan, err := h.scanDump(ctx, catArgv)
 	if err != nil {
@@ -248,8 +250,24 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	if scan.Refused != "" {
 		return nil, userErr("this database dump is not imported: " + scan.Refused)
 	}
+	src := home + "/" + rel
+	var res DBImportResult
 	if len(scan.Definers) > 0 {
-		return nil, userErr("this database dump is not imported: " + DumpOwnersNote)
+		// views, triggers, routines and events with owners: a copy without
+		// them is loaded (dumpfilter.go), checked again, and their
+		// statements are kept in the home for the administrator
+		copyName, objs, err := h.filterDumpForImport(ctx, a.Account, uid, a.DB, catArgv)
+		if copyName != "" {
+			defer func() { _ = os.Remove(filepath.Join(h.realPath(hosting.TmpDir(a.Account)), copyName)) }()
+		}
+		if err != nil {
+			return nil, err
+		}
+		src = "/tmp/" + copyName
+		for _, o := range objs {
+			res.LeftOut = append(res.LeftOut, o.String())
+		}
+		res.File = leftOutFile(a.DB)
 	}
 	// the one-request user of the database manager (hzq_<account>_<random>,
 	// made with CREATE USER): a fixed name such as <account>_hzimp could be
@@ -262,16 +280,97 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 		return nil, err
 	}
 	defer cleanup()
-	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-file=/tmp/"+cnf, a.DB, "-e", "source "+home+"/"+rel)
+	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-file=/tmp/"+cnf, a.DB, "-e", "source "+src)
 	if err != nil {
 		return nil, userErr("import failed: " + tail(string(out)+" "+err.Error(), 400))
 	}
-	return nil, nil
+	if len(res.LeftOut) == 0 {
+		return nil, nil
+	}
+	return res, nil
+}
+
+// DBImportResult is the answer of db.import when the dump had views,
+// triggers, routines or events with owners: they were left out (LeftOut:
+// "trigger name" and the like), and their statements are in File (in the
+// home) for the administrator to recreate by hand.
+type DBImportResult struct {
+	LeftOut []string `json:"left_out,omitempty"`
+	File    string   `json:"file,omitempty"`
+}
+
+// leftOutFile is the file in the home with the statements a database's
+// import left out.
+func leftOutFile(db string) string { return "hostzit-left-out-" + db + ".sql" }
+
+// filterDumpForImport writes a copy of the dump without the objects that
+// have owners into the account's tmp (its name is answered, also on an
+// error, for the caller to remove) and checks the copy like any dump: an
+// owner the filter did not know refuses the import as before. The
+// statements left out go into the home (leftOutFile), written as the
+// account.
+func (h *Helper) filterDumpForImport(ctx context.Context, account string, uid int, db string, catArgv []string) (string, []dumpObject, error) {
+	tmp := h.realPath(hosting.TmpDir(account))
+	name := randomName("import-", ".sql")
+	f, err := h.createAccountTmp(filepath.Join(tmp, name), uid)
+	if err != nil {
+		return "", nil, err
+	}
+	left := &cappedBuffer{max: leftOutMax}
+	left.WriteString("-- Left out of the import of the database " + db + " by HostZit: these views, triggers,\n" +
+		"-- routines and events name owners (DEFINER), which an import may not set.\n" +
+		"-- Recreate them in the database manager (without the DEFINER part, so they\n" +
+		"-- belong to the database user that creates them).\n\n")
+	var objs []dumpObject
+	var scan dumpScan
+	err = h.streamCmd(ctx, catArgv, func(r io.Reader) (bool, error) {
+		pr, pw := io.Pipe()
+		done := make(chan error, 1)
+		go func() {
+			var serr error
+			scan, serr = dumpDefiners(pr)
+			_, _ = io.Copy(io.Discard, pr) // the rest, after an early answer
+			done <- serr
+		}()
+		var ferr error
+		objs, ferr = filterDumpObjects(r, io.MultiWriter(f, pw), left)
+		_ = pw.CloseWithError(ferr)
+		serr := <-done
+		if ferr != nil {
+			return true, ferr
+		}
+		return false, serr
+	})
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return name, nil, userErr("the database dump could not be read, nothing was imported: " + tail(err.Error(), 300))
+	}
+	if scan.Refused != "" {
+		return name, nil, userErr("this database dump is not imported: " + scan.Refused)
+	}
+	if len(scan.Definers) > 0 {
+		return name, nil, userErr("this database dump is not imported: " + DumpOwnersNote)
+	}
+	// the statements for the administrator: written in tmp, moved into the
+	// home as the account (root never writes into the home itself)
+	lname := randomName("left-out-", ".sql")
+	if err := h.writeAccountTmp(filepath.Join(tmp, lname), uid, left.bytes()); err != nil {
+		return name, nil, err
+	}
+	defer func() { _ = os.Remove(filepath.Join(tmp, lname)) }()
+	if out, err := h.inCage(ctx, account, nil, "/usr/bin/mv", "-f", "-T", "--", "/tmp/"+lname, hosting.HomeDir(account)+"/"+leftOutFile(db)); err != nil {
+		return name, nil, userErr("the statements left out could not be saved: " + tail(string(out)+" "+err.Error(), 300))
+	}
+	return name, objs, nil
 }
 
 // DumpOwnersNote is the problem of an import whose dump has owners
-// (DEFINER) of views, triggers or routines (db.import).
-const DumpOwnersNote = "views, triggers or routines with owners are not imported automatically: import them by hand in the database manager"
+// (DEFINER) that the import cannot leave out with certainty: anywhere but
+// the views, triggers, routines and events as mariadb-dump and mysqldump
+// write them (db.import).
+const DumpOwnersNote = "it names owners (DEFINER) in a form the import cannot leave out safely (only the views, triggers, routines and events as mariadb-dump writes them are left out): import it by hand in the database manager"
 
 type backupArgs struct {
 	Account  string   `json:"account"`

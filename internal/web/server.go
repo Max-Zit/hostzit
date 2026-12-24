@@ -98,6 +98,9 @@ type Server struct {
 	// around the deletion after the grace period (a customer reactivated
 	// meanwhile is never deleted)
 	statusMu sync.Map
+	// deleting: customer id → a deletion holds statusMu (it can take hours;
+	// a status change meanwhile is refused at once, not kept waiting)
+	deleting sync.Map
 	// backupBusy: customer id → an account backup (panel or API) is running
 	backupBusy sync.Map
 	csp        cspCache

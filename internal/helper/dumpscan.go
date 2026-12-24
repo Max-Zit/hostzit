@@ -358,12 +358,26 @@ func validDBUserOf(account, user string) bool {
 // scanDump runs argv (a program that writes a dump to stdout, such as
 // restic dump) and reads its output with dumpDefiners, without keeping it.
 func (h *Helper) scanDump(ctx context.Context, argv []string) (dumpScan, error) {
+	var res dumpScan
+	err := h.streamCmd(ctx, argv, func(r io.Reader) (bool, error) {
+		var err error
+		res, err = dumpDefiners(r)
+		return res.Refused != "" || err != nil, err
+	})
+	return res, err
+}
+
+// streamCmd runs argv and hands its output to consume as it comes, without
+// keeping it; consume answers stop when it needs no more (the program is
+// then ended, and its exit is not an error).
+func (h *Helper) streamCmd(ctx context.Context, argv []string, consume func(io.Reader) (stop bool, err error)) error {
 	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
 		out, err := o.Run(ctx, nil, argv[0], argv[1:]...)
 		if err != nil {
-			return dumpScan{}, fmt.Errorf("%v %s", err, tail(string(out), 200))
+			return fmt.Errorf("%v %s", err, tail(string(out), 200))
 		}
-		return dumpDefiners(bytes.NewReader(out))
+		_, err = consume(bytes.NewReader(out))
+		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -374,19 +388,19 @@ func (h *Helper) scanDump(ctx context.Context, argv []string) (dumpScan, error) 
 	c.WaitDelay = pipeWaitDelay
 	out, err := c.StdoutPipe()
 	if err != nil {
-		return dumpScan{}, err
+		return err
 	}
 	if err := c.Start(); err != nil {
-		return dumpScan{}, err
+		return err
 	}
-	res, rerr := dumpDefiners(out)
-	if res.Refused != "" || rerr != nil {
+	stop, cerr := consume(out)
+	if stop || cerr != nil {
 		cancel() // the rest is not needed
 		_ = c.Wait()
-		return res, rerr
+		return cerr
 	}
 	if err := c.Wait(); err != nil {
-		return res, fmt.Errorf("%v %s", err, tail(stderr.String(), 200))
+		return fmt.Errorf("%v %s", err, tail(stderr.String(), 200))
 	}
-	return res, nil
+	return nil
 }

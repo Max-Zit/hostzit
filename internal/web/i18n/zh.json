@@ -45,6 +45,7 @@
   "A certificate was requested a few minutes ago; try again in 15 minutes.": "几分钟前已申请过证书；请 15 分钟后再试。",
   "A certificate will be requested automatically.": "将自动申请证书。",
   "A database and its user are created for it, the file editor in wp-admin is switched off and pretty links are set up.": "将为其创建数据库及其用户，关闭 wp-admin 中的文件编辑器并设置固定链接。",
+  "A deletion of this customer is running; try again when it is done.": "正在删除此客户；请在删除完成后重试。",
   "A deployment is running already.": "已有一个部署正在运行。",
   "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases.": "低于当前用量的磁盘空间上限会立即使该账户的网站无法保存文件。磁盘空间只计算文件，不包括数据库。",
   "A dump of the whole database (SQL, gzip) is written to the folder backups of your account; download it in Files. Import it again under Databases or with any MySQL tool.": "整个数据库的转储（SQL，gzip）会写入您账户的 backups 文件夹；请在“文件”中下载。可在“数据库”中或用任何 MySQL 工具重新导入。",

@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,5 +179,42 @@ func TestDBImportDefiners(t *testing.T) {
 		if fr.has("SET USER") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || fr.has("/var/lib/hostzit/private/.hzq-") {
 			t.Fatalf("loader: %v", fr.calls)
 		}
+	}
+}
+
+// A real mariadb-dump with a view, triggers, routines and an event: the
+// tables and their data are loaded from a copy without those objects (by
+// the plain one-database user, never SET USER), the objects are named in
+// the answer and their statements are moved into the home as the account.
+func TestDBImportLeavesOutObjectsWithOwners(t *testing.T) {
+	dump, err := os.ReadFile("testdata/dump-mariadb-10.11.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, fr, root, _ := newTest(t)
+	fr.users["passwd:shop"] = "shop:x:1000005:1000005::/home/shop:/bin/bash"
+	_ = os.MkdirAll(filepath.Join(root, "var/lib/hostzit/cages/shop/.hz"), 0o755)
+	fr.out = map[string]string{"/usr/bin/cat -- /home/shop/.hz-import/mysql-shop_wp.sql": string(dump)}
+	r := call(t, h, "db.import", dbImportArgs{Account: "shop", DB: "shop_wp", File: ".hz-import/mysql-shop_wp.sql"})
+	if !r.OK {
+		t.Fatalf("import: %+v", r)
+	}
+	var res DBImportResult
+	if err := json.Unmarshal(r.Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.LeftOut, ", ") != "trigger orders_bi, trigger orders_au, view big_orders, event purge_log, function order_total, procedure touch_order" || res.File != "hostzit-left-out-shop_wp.sql" {
+		t.Fatalf("answer %+v", res)
+	}
+	if fr.has("SET USER") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || !fr.has("source /tmp/import-") || fr.has("source /home/shop/.hz-import/") {
+		t.Fatalf("loader: %v", fr.calls)
+	}
+	if !fr.has("-- /usr/bin/mv -f -T -- /tmp/left-out-") || !fr.has("/home/shop/hostzit-left-out-shop_wp.sql") {
+		t.Fatalf("the left-out statements were not moved into the home as the account: %v", fr.calls)
+	}
+	// the copy and the statements are gone from the tmp afterwards
+	left, _ := filepath.Glob(filepath.Join(root, "var/lib/hostzit/tmp/shop", "*.sql"))
+	if len(left) != 0 {
+		t.Fatalf("left in the tmp: %v", left)
 	}
 }

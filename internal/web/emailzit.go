@@ -255,10 +255,17 @@ func emailzitClient(host, pin string, insecure bool, timeout time.Duration) *htt
 
 // ezRequest sends one call to EmailZit; auth is the whole Authorization value.
 func ezRequest(ctx context.Context, cl *http.Client, base, method, path, auth string, body any) (int, []byte, error) {
+	return ezRequestSigned(ctx, cl, base, method, path, auth, body, false)
+}
+
+// ezRequestSigned is ezRequest; local adds the proof that the call comes
+// from this server (localproof.go), for the EmailZit on this server only.
+func ezRequestSigned(ctx context.Context, cl *http.Client, base, method, path, auth string, body any, local bool) (int, []byte, error) {
 	var rd io.Reader
+	var raw []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		raw, _ = json.Marshal(body)
+		rd = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+path, rd)
 	if err != nil {
@@ -268,6 +275,11 @@ func ezRequest(ctx context.Context, cl *http.Client, base, method, path, auth st
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if local {
+		for k, v := range localProofHeaders(method, path, raw, time.Now()) {
+			req.Header[k] = v
+		}
 	}
 	resp, err := cl.Do(req)
 	if err != nil {
@@ -280,6 +292,12 @@ func ezRequest(ctx context.Context, cl *http.Client, base, method, path, auth st
 
 // emailzitDo calls one EmailZit with that link's token.
 func (s *Server) emailzitDo(ctx context.Context, l EmailZitLink, method, path string, body any) (int, []byte, error) {
+	return s.emailzitDoSigned(ctx, l, method, path, body, false)
+}
+
+// emailzitDoSigned is emailzitDo; local signs the call for the EmailZit on
+// this server (localproof.go).
+func (s *Server) emailzitDoSigned(ctx context.Context, l EmailZitLink, method, path string, body any, local bool) (int, []byte, error) {
 	if l.URL == "" {
 		return 0, nil, errors.New("EmailZit is not linked")
 	}
@@ -287,12 +305,18 @@ func (s *Server) emailzitDo(ctx context.Context, l EmailZitLink, method, path st
 	if err != nil {
 		return 0, nil, err
 	}
-	return ezRequest(ctx, emailzitClient(urlHost(l.URL), l.Pin, l.Insecure, 20*time.Second), l.URL, method, path, "Bearer "+tok, body)
+	return ezRequestSigned(ctx, emailzitClient(urlHost(l.URL), l.Pin, l.Insecure, 20*time.Second), l.URL, method, path, "Bearer "+tok, body, local)
 }
 
 // emailzitCall is emailzitDo with an answer of 300 or more as an error.
 func (s *Server) emailzitCall(ctx context.Context, l EmailZitLink, method, path string, body any) error {
-	st, b, err := s.emailzitDo(ctx, l, method, path, body)
+	return s.emailzitCallSigned(ctx, l, method, path, body, false)
+}
+
+// emailzitCallSigned is emailzitCall; local signs the call for the EmailZit
+// on this server (localproof.go).
+func (s *Server) emailzitCallSigned(ctx context.Context, l EmailZitLink, method, path string, body any, local bool) error {
+	st, b, err := s.emailzitDoSigned(ctx, l, method, path, body, local)
 	if err != nil {
 		return err
 	}

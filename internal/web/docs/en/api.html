@@ -22,7 +22,7 @@ PATCH  /api/v1/customers/{id}           {"name","email","password"}
 PUT    /api/v1/customers/{id}/package   {"package": "wp-pro"}
 POST   /api/v1/customers/{id}/suspend   {"reason": "billing"}
 POST   /api/v1/customers/{id}/unsuspend
-POST   /api/v1/customers/{id}/terminate
+POST   /api/v1/customers/{id}/terminate     (suspend, unsuspend, terminate: 409 while a deletion of the customer runs)
 GET    /api/v1/customers/{id}/usage
 POST   /api/v1/customers/{id}/sso       → {"url": "…"} one-time sign-in link, 60 s
 POST   /api/v1/customers/{id}/export    → job: account backup in ~/backups (409 busy while one runs)
@@ -90,4 +90,4 @@ GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200)
 <p>A missing, wrong or expired token gets <code>401</code> with <code>WWW-Authenticate: Bearer</code> and <code>error="invalid_token"</code> or <code>error="expired_token"</code>; stop polling then. Wrong tokens count as failed sign-ins and block the address like wrong passwords. Under <b>Settings → Sign-in and security → Trusted API clients</b> you can list single addresses (no networks) of servers that read the API, such as FullZit: their wrong or expired tokens never block the address; instead each such address may send at most 30 wrong tokens a minute (then <code>429</code> with <code>Retry-After</code>). Signing in to the panels from these addresses stays protected as before, and an address that is blocked for other reasons stays blocked for the API too.</p>
 
 <h2 id="local">Local socket for EmailZit</h2>
-<p>When EmailZit runs on the same server it can use the DNS part of the API (<code>GET /api/v1/domains/{domain}</code>, <code>GET|PUT|DELETE /api/v1/dns/zones/{zone}/owned/{owner}</code>) over the Unix socket <code>/run/hostzit-api/api.sock</code> without a token. HostZit checks every connection by the user of the calling process: only root and the <code>emailzit</code> service user are answered.</p>
+<p>When EmailZit runs on the same server it can use the DNS part of the API (<code>GET /api/v1/domains/{domain}</code>, <code>GET|PUT|DELETE /api/v1/dns/zones/{zone}/owned/{owner}</code>) over the Unix socket <code>/run/hostzit-api/api.sock</code> without a token. HostZit checks every connection by the user of the calling process: only root and the <code>emailzit</code> service user are answered. The socket also hands out, at <code>GET /api/v1/zit/local-proof</code>, the key HostZit signs its calls to the EmailZit on this server with (headers <code>X-Zit-Local-Time</code> and <code>X-Zit-Local-Proof</code>, new at every start of HostZit). EmailZit 0.18 takes the hosting user IDs of the websites only from a HostZit on its own server; behind 1:1 NAT the public address does not show that, the signature does.</p>

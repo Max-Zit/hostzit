@@ -534,7 +534,7 @@ func (s *Server) importCPanel(ctx context.Context, by, file, username string, pa
 			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
-		if err := s.call(ctx, by, "db.import", map[string]string{"account": c.Username, "db": name, "file": root + "/mysql/" + db + ".sql"}, nil); err != nil {
+		if err := s.importDB(ctx, by, c, name, root+"/mysql/"+db+".sql", rep); err != nil {
 			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
@@ -732,4 +732,20 @@ func splitCertPEM(b []byte) (chain, key string, leaf *x509.Certificate) {
 		}
 	}
 	return cb.String(), key, leaf
+}
+
+// importDB loads one database of an import (a move or a cPanel archive).
+// Views, triggers, routines and events that name owners are left out by
+// the helper; they are named in the notes, with the file in the home that
+// holds their statements, so the administrator can recreate them.
+func (s *Server) importDB(ctx context.Context, by string, c *store.Customer, db, file string, rep *ImportReport) error {
+	var res helper.DBImportResult
+	if err := s.call(ctx, by, "db.import", map[string]string{"account": c.Username, "db": db, "file": file}, &res); err != nil {
+		return err
+	}
+	if len(res.LeftOut) > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("database %s: left out because they name owners (DEFINER): %s; their statements are in ~/%s, recreate them in the database manager",
+			db, strings.Join(res.LeftOut, ", "), res.File))
+	}
+	return nil
 }

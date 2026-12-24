@@ -404,3 +404,136 @@ func TestTransferJobStatusForOldSources(t *testing.T) {
 		t.Fatalf("other job: %v", out)
 	}
 }
+
+// Approving "make X an administrator" changes only the role: a user an
+// administrator disabled after the request stays disabled, a request that
+// was itself to enable a disabled user again enables, and a user deleted
+// since is not made again.
+func TestFourEyesApprovalKeepsALaterBlock(t *testing.T) {
+	e, a, _, _ := logicEnv(t)
+	ctx := context.Background()
+	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
+	sec := url.Values{"session_hours": {"8"}, "idle_minutes": {"30"}, "max_attempts": {"5"}, "window_minutes": {"15"}, "block_minutes": {"30"}, "four_eyes": {"on"}}
+	a.ok("/settings/security", sec)
+	b := e.client(e.admin.URL)
+	b.ok("/login", url.Values{"username": {"second"}, "password": {"second admin pw 1"}})
+	b.ok("/account/password", url.Values{"current": {"second admin pw 1"}, "password": {"second admin pw 2"}, "password2": {"second admin pw 2"}})
+	approve := func(user string) {
+		t.Helper()
+		list, _ := e.st.Approvals(ctx)
+		for _, x := range list {
+			if x.Action == actionUserAdmin && x.Target == "user:"+user && x.Status == "pending" {
+				_, _, _ = b.post("/approvals/"+itoa(x.ID)+"/approve", url.Values{})
+				return
+			}
+		}
+		t.Fatalf("no pending request for %s: %+v", user, list)
+	}
+
+	// 1. promotion asked, then the user is disabled: approved, still disabled
+	a.ok("/users", url.Values{"username": {"op2"}, "password": {"op2 password 123"}, "role": {"operator"}})
+	op := userNamed(t, e, "op2")
+	a.ok("/users/"+itoa(op.ID), url.Values{"display_name": {"Op"}, "role": {"admin"}, "email": {""}})
+	a.ok("/users/"+itoa(op.ID), url.Values{"display_name": {"Op"}, "role": {"operator"}, "disabled": {"1"}, "email": {""}})
+	if op = userNamed(t, e, "op2"); !op.Disabled {
+		t.Fatalf("not disabled: %+v", op)
+	}
+	approve("op2")
+	if op = userNamed(t, e, "op2"); op.Role != store.RoleAdmin || !op.Disabled {
+		t.Fatalf("the approval enabled a user disabled since the request: %+v", op)
+	}
+
+	// 2. a disabled user asked to be enabled again as an administrator:
+	// the approval enables
+	a.ok("/users", url.Values{"username": {"op3"}, "password": {"op3 password 123"}, "role": {"operator"}})
+	op3 := userNamed(t, e, "op3")
+	a.ok("/users/"+itoa(op3.ID), url.Values{"display_name": {"Op3"}, "role": {"operator"}, "disabled": {"1"}, "email": {""}})
+	a.ok("/users/"+itoa(op3.ID), url.Values{"display_name": {"Op3"}, "role": {"admin"}, "email": {""}})
+	if op3 = userNamed(t, e, "op3"); op3.Role != store.RoleOperator || !op3.Disabled {
+		t.Fatalf("enabled as an administrator alone: %+v", op3)
+	}
+	approve("op3")
+	if op3 = userNamed(t, e, "op3"); op3.Role != store.RoleAdmin || op3.Disabled {
+		t.Fatalf("an approved enable did not enable: %+v", op3)
+	}
+
+	// 3. the user is gone by the time of the approval: refused, not made
+	a.ok("/users", url.Values{"username": {"op4"}, "password": {"op4 password 123"}, "role": {"operator"}})
+	op4 := userNamed(t, e, "op4")
+	a.ok("/users/"+itoa(op4.ID), url.Values{"display_name": {"Op4"}, "role": {"admin"}, "email": {""}})
+	if _, err := e.st.Pool().Exec(ctx, `DELETE FROM users WHERE id=$1`, op4.ID); err != nil {
+		t.Fatal(err)
+	}
+	approve("op4")
+	if _, err := e.st.UserByID(ctx, op4.ID); err == nil {
+		t.Fatal("a deleted user came back")
+	}
+	list, _ := e.st.Approvals(ctx)
+	for _, x := range list {
+		if x.Target == "user:op4" && x.Status != "failed" {
+			t.Fatalf("the approval of a deleted user does not read as failed: %+v", x)
+		}
+	}
+}
+
+// A deletion holds the customer's status lock for as long as the account
+// takes to delete: a status change meanwhile is refused at once (panel
+// flash, API 409) instead of hanging; with no deletion running a change
+// that meets a short lock waits for it and goes through.
+func TestStatusChangeDuringDeletion(t *testing.T) {
+	e, a, c, _ := logicEnv(t)
+	ctx := context.Background()
+	tok := e.makeToken(a, "billing", "customers:write")
+	unlock := e.srv.lockStatus(c.ID)
+	done := e.srv.markDeleting(c.ID)
+	start := time.Now()
+	_, _, loc := a.post("/customers/"+itoa(c.ID)+"/status", url.Values{"status": {"suspended"}, "reason": {"admin"}})
+	if page := a.page(loc); !strings.Contains(page, "A deletion of this customer is running") {
+		t.Fatalf("no flash about the running deletion at %s", loc)
+	}
+	if st, out, _ := e.apiCall(tok, http.MethodPost, "/api/v1/customers/shop/suspend", nil); st != http.StatusConflict || !strings.Contains(out["_body"].(string), "deletion of this customer is running") {
+		t.Fatalf("API during a deletion: %d %v", st, out["_body"])
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("the refusals waited %v", time.Since(start))
+	}
+	if cur, _ := e.st.CustomerByID(ctx, c.ID); cur.Status != store.StatusActive {
+		t.Fatalf("status changed during the deletion: %s", cur.Status)
+	}
+	// a short hold by another status change: waited for, then done
+	done()
+	go func() { time.Sleep(200 * time.Millisecond); unlock() }()
+	if err := e.srv.setStatus(ctx, "test", c, store.StatusSuspended, "admin"); err != nil {
+		t.Fatalf("a change behind a short lock: %v", err)
+	}
+	if cur, _ := e.st.CustomerByID(ctx, c.ID); cur.Status != store.StatusSuspended {
+		t.Fatalf("status %s", cur.Status)
+	}
+}
+
+// leftOutHelper answers db.import like a helper that left objects out.
+type leftOutHelper struct{ Helper }
+
+func (h leftOutHelper) CallAs(ctx context.Context, by, reqID, op string, args, result any) error {
+	if op != "db.import" {
+		return h.Helper.CallAs(ctx, by, reqID, op, args, result)
+	}
+	if r, ok := result.(*helper.DBImportResult); ok {
+		*r = helper.DBImportResult{LeftOut: []string{"trigger orders_bi", "view big_orders"}, File: "hostzit-left-out-shop_wp.sql"}
+	}
+	return nil
+}
+
+// The objects an import left out are named in the job's notes, with the
+// file that holds their statements; the database itself counts as loaded.
+func TestImportNotesLeftOutObjects(t *testing.T) {
+	e, _, c, _ := logicEnv(t)
+	e.srv.help = leftOutHelper{e.hp}
+	rep := &ImportReport{}
+	if err := e.srv.importDB(context.Background(), "test", c, "shop_wp", ".hz-import/mysql-shop_wp.sql", rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) != 0 || len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "trigger orders_bi, view big_orders") || !strings.Contains(rep.Notes[0], "~/hostzit-left-out-shop_wp.sql") {
+		t.Fatalf("report %+v", rep)
+	}
+}

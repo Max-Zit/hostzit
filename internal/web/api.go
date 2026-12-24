@@ -220,7 +220,8 @@ func WithLocalPeer(ctx context.Context, name string) context.Context {
 
 // LocalAPIHandler serves the local socket /run/hostzit-api/api.sock: for
 // EmailZit on the same server the DNS part of the API (scope dns:mail)
-// without a token. Requests without a checked peer are refused.
+// without a token, and the key HostZit signs its calls to that EmailZit
+// with (localproof.go). Requests without a checked peer are refused.
 func (s *Server) LocalAPIHandler() http.Handler {
 	mux := http.NewServeMux()
 	local := func(pattern string, h http.HandlerFunc) {
@@ -233,6 +234,8 @@ func (s *Server) LocalAPIHandler() http.Handler {
 		}))
 	}
 	local("GET /api/v1/zit/info", s.apiInfo)
+	// the key of the proofs of calls to the EmailZit on this server
+	local("GET /api/v1/zit/local-proof", s.apiLocalProof)
 	local("GET /api/v1/domains/{domain}", s.apiDomain)
 	local("GET /api/v1/dns/zones/{zone}/owned/{owner}", s.apiOwned)
 	local("PUT /api/v1/dns/zones/{zone}/owned/{owner}", s.apiOwnedPut)
@@ -627,6 +630,13 @@ func (s *Server) apiCustomerStatus(status string) http.HandlerFunc {
 				return
 			}
 			writeJSON(w, http.StatusAccepted, map[string]any{"approval_id": a.ID, "status": "pending_approval"})
+			return
+		}
+		// a deletion of the customer holds its status for hours: answered
+		// now, not with a job that waits for it (setStatus refuses it too,
+		// should a deletion start between here and the job)
+		if _, busy := s.deleting.Load(c.ID); busy {
+			apiError(w, http.StatusConflict, "conflict", errDeletionRunning.Error())
 			return
 		}
 		by := apiActor(r)

@@ -45,6 +45,7 @@
   "A certificate was requested a few minutes ago; try again in 15 minutes.": "Een paar minuten geleden is een certificaat aangevraagd; probeer het over 15 minuten opnieuw.",
   "A certificate will be requested automatically.": "Er wordt automatisch een certificaat aangevraagd.",
   "A database and its user are created for it, the file editor in wp-admin is switched off and pretty links are set up.": "Er worden een database en de bijbehorende gebruiker aangemaakt, de bestandseditor in wp-admin wordt uitgeschakeld en leesbare links worden ingesteld.",
+  "A deletion of this customer is running; try again when it is done.": "Er loopt een verwijdering van deze klant; probeer het opnieuw als die klaar is.",
   "A deployment is running already.": "Er loopt al een deployment.",
   "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases.": "Een schijfruimtelimiet onder het huidige gebruik zorgt ervoor dat de websites van het account meteen geen bestanden meer kunnen opslaan. Schijfruimte telt alleen bestanden, geen databases.",
   "A dump of the whole database (SQL, gzip) is written to the folder backups of your account; download it in Files. Import it again under Databases or with any MySQL tool.": "Een dump van de hele database (SQL, gzip) wordt naar de map backups van uw account geschreven; download hem in Bestanden. Importeer hem opnieuw onder Databases of met een willekeurig MySQL-hulpmiddel.",
