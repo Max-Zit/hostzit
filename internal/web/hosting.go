@@ -149,6 +149,16 @@ func (s *Server) lockCustomer(id int64) func() {
 	return mu.Unlock
 }
 
+// lockStatus serialises the status changes of one account with its
+// deletion after the grace period. It is not lockCustomer: the deletion
+// takes that one itself, part by part.
+func (s *Server) lockStatus(id int64) func() {
+	m, _ := s.statusMu.LoadOrStore(id, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // lockLimits serialises the package-limit checks of one account with the
 // insert that follows them, so parallel requests cannot pass the same
 // count. It is not lockCustomer: the system changes after the insert take
@@ -483,10 +493,13 @@ func (s *Server) setStatus(ctx context.Context, by string, c *store.Customer, st
 		t := s.now().AddDate(0, 0, s.hostingSettings(ctx).GraceDays)
 		del = &t
 	}
-	if err := s.store.SetCustomerStatus(ctx, c.ID, status, reason, del); err != nil {
+	unlock := s.lockStatus(c.ID)
+	err := s.store.SetCustomerStatus(ctx, c.ID, status, reason, del)
+	unlock()
+	if err != nil {
 		return err
 	}
-	c, err := s.store.CustomerByID(ctx, c.ID)
+	c, err = s.store.CustomerByID(ctx, c.ID)
 	if err != nil {
 		return err
 	}
@@ -692,16 +705,27 @@ func (s *Server) purgeTerminated(ctx context.Context) {
 		return
 	}
 	for _, id := range ids {
-		c, err := s.store.CustomerByID(ctx, id)
-		if err != nil {
-			continue
-		}
-		if err := s.deleteAccount(ctx, "system", c); err != nil {
-			s.log.Warn("deleting a terminated customer failed", "customer", c.Username, "err", err)
-			continue
-		}
-		_ = s.store.Audit(ctx, "system", "local", "customer.delete", "customer:"+c.Username, "deleted after the grace period")
+		s.purgeOne(ctx, id)
 	}
+}
+
+// purgeOne deletes one terminated customer whose grace period ended. The
+// list was read before: the customer is read again under its locks right
+// before the deletion, and one reactivated (or given a later date)
+// meanwhile stays; a status change waits until the deletion is done.
+func (s *Server) purgeOne(ctx context.Context, id int64) {
+	defer s.lockStatus(id)()
+	unlock := s.lockCustomer(id)
+	c, err := s.store.CustomerByID(ctx, id)
+	unlock()
+	if err != nil || c.Status != store.StatusTerminated || c.DeleteAfter == nil || !c.DeleteAfter.Before(s.now()) {
+		return
+	}
+	if err := s.deleteAccount(ctx, "system", c); err != nil {
+		s.log.Warn("deleting a terminated customer failed", "customer", c.Username, "err", err)
+		return
+	}
+	_ = s.store.Audit(ctx, "system", "local", "customer.delete", "customer:"+c.Username, "deleted after the grace period")
 }
 
 // helperUsage is the helper's answer to account.usage.

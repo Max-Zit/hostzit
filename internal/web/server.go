@@ -88,6 +88,10 @@ type Server struct {
 	// limitMu: customer id → *sync.Mutex held around "count, then insert"
 	// of the package limits (websites, databases, zones, applications, Git)
 	limitMu sync.Map
+	// statusMu: customer id → *sync.Mutex held around a status change and
+	// around the deletion after the grace period (a customer reactivated
+	// meanwhile is never deleted)
+	statusMu sync.Map
 	// backupBusy: customer id → an account backup (panel or API) is running
 	backupBusy sync.Map
 	csp        cspCache

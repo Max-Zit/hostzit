@@ -379,3 +379,43 @@ func TestNoticePerRecipient(t *testing.T) {
 		t.Fatalf("not retried: %v", sent)
 	}
 }
+
+// R-N3: a customer reactivated after the list of due deletions was read
+// is not deleted; a still terminated one is.
+func TestPurgeRechecksStatus(t *testing.T) {
+	e, _, c, _ := logicEnv(t)
+	ctx := context.Background()
+	if err := e.srv.setStatus(ctx, "test", c, store.StatusTerminated, "unpaid"); err != nil {
+		t.Fatal(err)
+	}
+	later := func() time.Time { return time.Now().AddDate(0, 0, 30) }
+	e.srv.SetClock(later)
+	e.st.SetClock(later)
+	ids, err := e.st.DueForDeletion(ctx)
+	if err != nil || len(ids) != 1 {
+		t.Fatal(ids, err)
+	}
+	// reactivated between the list and the deletion
+	if err := e.srv.setStatus(ctx, "test", c, store.StatusActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.purgeOne(ctx, ids[0])
+	if _, err := e.st.CustomerByID(ctx, c.ID); err != nil {
+		t.Fatalf("reactivated customer deleted: %v", err)
+	}
+	// terminated again with a fresh grace period: not due yet
+	if err := e.srv.setStatus(ctx, "test", c, store.StatusTerminated, "unpaid"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.purgeOne(ctx, c.ID)
+	if _, err := e.st.CustomerByID(ctx, c.ID); err != nil {
+		t.Fatalf("deleted before its date: %v", err)
+	}
+	muchLater := func() time.Time { return time.Now().AddDate(0, 0, 60) }
+	e.srv.SetClock(muchLater)
+	e.st.SetClock(muchLater)
+	e.srv.purgeOne(ctx, c.ID)
+	if _, err := e.st.CustomerByID(ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("due customer kept: %v", err)
+	}
+}
