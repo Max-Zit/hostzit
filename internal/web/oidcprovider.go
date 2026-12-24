@@ -136,9 +136,15 @@ var oidcKeyOnce sync.Mutex
 func (s *Server) oidcKey(ctx context.Context) (*ecdsa.PrivateKey, string, error) {
 	oidcKeyOnce.Lock()
 	defer oidcKeyOnce.Unlock()
+	return s.ecKey(ctx, settingOIDCKey, "oidc.key")
+}
+
+// ecKey is a P-256 signing key kept sealed in a setting, made at its first
+// use. The caller holds the lock of that key.
+func (s *Server) ecKey(ctx context.Context, setting, sealName string) (*ecdsa.PrivateKey, string, error) {
 	var sealed string
-	if err := s.store.GetSetting(ctx, settingOIDCKey, &sealed); err == nil && sealed != "" {
-		if p, err := s.store.OpenSecret("oidc.key", sealed); err == nil {
+	if err := s.store.GetSetting(ctx, setting, &sealed); err == nil && sealed != "" {
+		if p, err := s.store.OpenSecret(sealName, sealed); err == nil {
 			if b, _ := pem.Decode([]byte(p)); b != nil {
 				if k, err := x509.ParseECPrivateKey(b.Bytes); err == nil {
 					return k, keyID(&k.PublicKey), nil
@@ -155,7 +161,7 @@ func (s *Server) oidcKey(ctx context.Context) (*ecdsa.PrivateKey, string, error)
 		return nil, "", err
 	}
 	p := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
-	if err := s.store.SetSetting(ctx, settingOIDCKey, s.store.SealSecret("oidc.key", string(p))); err != nil {
+	if err := s.store.SetSetting(ctx, setting, s.store.SealSecret(sealName, string(p))); err != nil {
 		return nil, "", err
 	}
 	return k, keyID(&k.PublicKey), nil
