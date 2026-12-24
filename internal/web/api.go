@@ -692,6 +692,14 @@ func (s *Server) apiJob(w http.ResponseWriter, r *http.Request) {
 	if j.Error != "" {
 		out["error"] = j.Error
 	}
+	// a source panel before 0.15 knows only "done" and "failed" for the
+	// import of a move and polled "problems" until its 6 hours ran out;
+	// "failed" keeps its account running (never suspended). Sources of
+	// 0.15 and later announce that they know "problems".
+	if j.Kind == "transfer.import" && j.Status == "problems" && !strings.Contains(r.Header.Get(jobStatesHeader), "problems") {
+		out["status"] = "failed"
+		out["error"] = "the account was imported with problems (" + j.Error + "); the account on the source keeps running"
+	}
 	if j.FinishedAt != nil {
 		out["finished_at"] = j.FinishedAt.UTC()
 	}

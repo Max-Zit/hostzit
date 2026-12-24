@@ -167,7 +167,7 @@ func TestRestorePointOneAtATime(t *testing.T) {
 	old := backupLockWait
 	backupLockWait = 50 * time.Millisecond
 	defer func() { backupLockWait = old }()
-	unlock, err := lockRBackup(context.Background(), "shop")
+	unlock, err := lockRBackup(context.Background(), "shop", false)
 	if err != nil {
 		t.Fatal(err)
 	}

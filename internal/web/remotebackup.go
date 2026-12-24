@@ -259,7 +259,7 @@ func (s *Server) remoteBackupRound(ctx context.Context, now bool) {
 		return
 	}
 	for _, c := range customers {
-		if err := s.backupPoint(ctx, "system", dest, c); err != nil {
+		if err := s.backupPointWait(ctx, "system", dest, c, true); err != nil {
 			st.LastFail++
 			st.LastError = c.Username + ": " + storeErr(err)
 			_ = s.store.Audit(ctx, "system", "local", "backup.remote", "customer:"+c.Username, "backup failed: "+storeErr(err))

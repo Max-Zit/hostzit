@@ -223,6 +223,10 @@ type rbRunArgs struct {
 	Account  string     `json:"account"`
 	DBs      []string   `json:"dbs"`
 	Manifest string     `json:"manifest"`
+	// Wait: the nightly run waits up to rbackupWaitLong for a restore
+	// point of the account that is still being made ('restore point
+	// now') instead of failing after backupLockWait
+	Wait bool `json:"wait,omitempty"`
 	rbOwner
 }
 
@@ -268,10 +272,18 @@ func (o rbOwner) owns(tags []string, t time.Time) bool {
 // under the first.
 var rbackupLocks sync.Map // account → chan struct{} (capacity 1)
 
-func lockRBackup(ctx context.Context, account string) (func(), error) {
+// rbackupWaitLong: how long the nightly run waits for a restore point of
+// the same account that is still being made.
+var rbackupWaitLong = 30 * time.Minute
+
+func lockRBackup(ctx context.Context, account string, long bool) (func(), error) {
 	v, _ := rbackupLocks.LoadOrStore(account, make(chan struct{}, 1))
 	ch := v.(chan struct{})
-	wait := time.NewTimer(backupLockWait)
+	d := backupLockWait
+	if long {
+		d = rbackupWaitLong
+	}
+	wait := time.NewTimer(d)
 	defer wait.Stop()
 	select {
 	case ch <- struct{}{}:
@@ -297,7 +309,7 @@ func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
 	if err := a.rbOwner.check(); err != nil {
 		return nil, err
 	}
-	unlock, err := lockRBackup(ctx, a.Account)
+	unlock, err := lockRBackup(ctx, a.Account, a.Wait)
 	if err != nil {
 		return nil, err
 	}

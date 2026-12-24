@@ -98,10 +98,21 @@ func (s *Server) handleRestorePointNow(w http.ResponseWriter, r *http.Request) {
 
 // backupPoint makes one restore point of an account.
 func (s *Server) backupPoint(ctx context.Context, by string, d helper.RemoteDest, c *store.Customer) error {
+	return s.backupPointWait(ctx, by, d, c, false)
+}
+
+// backupPointWait is backupPoint; wait (the nightly run) waits up to half
+// an hour for a restore point of the account that is still being made
+// ("restore point now") instead of failing after a few seconds.
+func (s *Server) backupPointWait(ctx context.Context, by string, d helper.RemoteDest, c *store.Customer, wait bool) error {
 	_, dbs, manifest := s.backupRequest(ctx, c)
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
-	return s.call(cctx, by, "rbackup.run", rbArgs(d, c, map[string]any{"dbs": dbs, "manifest": manifest}), nil)
+	args := rbArgs(d, c, map[string]any{"dbs": dbs, "manifest": manifest})
+	if wait {
+		args["wait"] = true
+	}
+	return s.call(cctx, by, "rbackup.run", args, nil)
 }
 
 type restorePointData struct {

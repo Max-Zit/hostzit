@@ -378,3 +378,24 @@ func TestReadOnlyHomeSymlinkedHome(t *testing.T) {
 		t.Fatalf("plain /home: %v", err)
 	}
 }
+
+// The nightly run (wait) waits for a restore point of the same account
+// that is still being made, instead of failing after a few seconds.
+func TestNightlyRestorePointWaits(t *testing.T) {
+	h, _ := ownerTest(t)
+	oldShort, oldLong := backupLockWait, rbackupWaitLong
+	backupLockWait, rbackupWaitLong = 20*time.Millisecond, 5*time.Second
+	defer func() { backupLockWait, rbackupWaitLong = oldShort, oldLong }()
+	unlock, err := lockRBackup(context.Background(), "shop", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		unlock()
+	}()
+	dest := RemoteDest{Type: "local", Path: "/var/backups/hostzit"}
+	if r := call(t, h, "rbackup.run", map[string]any{"dest": dest, "account": "shop", "wait": true}); !r.OK {
+		t.Fatalf("the nightly run did not wait: %+v", r)
+	}
+}

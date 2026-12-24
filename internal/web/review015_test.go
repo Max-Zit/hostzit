@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -356,5 +358,49 @@ func TestDropRetried(t *testing.T) {
 	}
 	if n := len(hook.called("rbackup.drop ")); n != 3 {
 		t.Fatalf("%d drops", n)
+	}
+}
+
+// A move's import that ended with problems: a source before 0.15 (which
+// knows only done/failed) reads "failed" and keeps its account running; a
+// source that announces "problems" reads it.
+func TestTransferJobStatusForOldSources(t *testing.T) {
+	e, a, _ := apiFixture(t)
+	ctx := context.Background()
+	tok := e.makeToken(a, "move", "customers:read", "customers:write")
+	j, err := e.st.CreateJob(ctx, "transfer.import", nil, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.FinishJob(ctx, j.ID, &store.JobProblems{Problems: []string{"database shop_wp: not imported"}}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(states string) map[string]any {
+		req, _ := http.NewRequest(http.MethodGet, e.admin.URL+"/api/v1/jobs/"+j.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if states != "" {
+			req.Header.Set(jobStatesHeader, states)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	if out := get(""); out["status"] != "failed" || !strings.Contains(fmt.Sprint(out["error"]), "keeps running") {
+		t.Fatalf("old source: %v", out)
+	}
+	if out := get("done failed problems"); out["status"] != "problems" {
+		t.Fatalf("new source: %v", out)
+	}
+	// other jobs keep "problems"
+	j2, _ := e.st.CreateJob(ctx, "import.hostzit", nil, "y")
+	_ = e.st.FinishJob(ctx, j2.ID, &store.JobProblems{Problems: []string{"x"}})
+	j = j2
+	if out := get(""); out["status"] != "problems" {
+		t.Fatalf("other job: %v", out)
 	}
 }
