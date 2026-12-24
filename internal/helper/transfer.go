@@ -202,7 +202,7 @@ func (h *Helper) importManifest(ctx context.Context, a manifestArgs) (any, error
 	if !importNameRE.MatchString(a.File) {
 		return nil, userErr("invalid archive name")
 	}
-	p := filepath.Join(ImportDir, a.File)
+	p := h.realPath(filepath.Join(ImportDir, a.File))
 	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
 		return nil, userErr("archive not found")
 	}
@@ -213,15 +213,60 @@ func (h *Helper) importManifest(ctx context.Context, a manifestArgs) (any, error
 	if u, ok := hosting.CPanelUser(archiveTop(p)); ok {
 		return map[string]string{"manifest": "", "cpanel_user": u}, nil
 	}
-	// the manifest is added without ./ (see backupCreate)
-	out, err := h.Sys.Run(ctx, nil, "tar", "-xzOf", p, "hostzit-manifest.json")
-	if err != nil || len(out) == 0 {
-		return map[string]string{"manifest": ""}, nil // not a HostZit archive
+	m, err := archiveManifest(ctx, p)
+	if err != nil {
+		return nil, err
 	}
-	if len(out) > 1<<20 {
-		return nil, userErr("manifest too large")
+	return map[string]string{"manifest": m}, nil // "" = not a HostZit archive
+}
+
+// maxManifest is the largest manifest an archive may hold.
+const maxManifest = 1 << 20
+
+// archiveManifest reads hostzit-manifest.json (added without ./, see
+// backupCreate) out of a tar(.gz) archive. At most maxManifest+1 bytes of
+// it are read: tar -O used to put the whole entry into memory before its
+// size was checked, and an archive can claim any size. "" when the
+// archive has no manifest or cannot be read.
+func archiveManifest(ctx context.Context, p string) (string, error) {
+	f, err := os.Open(p) // #nosec G304 -- checked name in the root-only import folder
+	if err != nil {
+		return "", userErr("archive not found")
 	}
-	return map[string]string{"manifest": string(out)}, nil
+	defer f.Close()
+	var r io.Reader = f
+	if !strings.HasSuffix(p, ".tar") {
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return "", nil
+		}
+		defer z.Close()
+		r = z
+	}
+	tr := tar.NewReader(r)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		hdr, err := tr.Next()
+		if err != nil {
+			return "", nil // the end, or not a readable archive
+		}
+		if hdr.Name != "hostzit-manifest.json" || hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if hdr.Size > maxManifest {
+			return "", userErr("manifest too large")
+		}
+		b, err := io.ReadAll(io.LimitReader(tr, maxManifest+1))
+		if len(b) > maxManifest {
+			return "", userErr("manifest too large")
+		}
+		if err != nil {
+			return "", nil
+		}
+		return string(b), nil
+	}
 }
 
 // TransferName reports a valid name of a received archive.

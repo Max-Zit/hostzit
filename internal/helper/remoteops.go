@@ -21,7 +21,7 @@ type remoteDestArgs struct {
 func (h *Helper) backupRemoteTest(ctx context.Context, a remoteDestArgs) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	store, hostKey, err := a.Dest.open(ctx)
+	store, hostKey, err := a.Dest.open(ctx, h.realPath(resticHosts))
 	if err != nil {
 		return map[string]string{"host_key": hostKey}, err
 	}
@@ -45,7 +45,7 @@ func (h *Helper) backupRemoteTest(ctx context.Context, a remoteDestArgs) (any, e
 func (h *Helper) backupRemoteList(ctx context.Context, a remoteDestArgs) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	store, _, err := a.Dest.open(ctx)
+	store, _, err := a.Dest.open(ctx, h.realPath(resticHosts))
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (h *Helper) backupRemoteFetch(ctx context.Context, a remoteDestArgs) (any, 
 	if !strings.HasPrefix(a.Key, a.Dest.key(a.Account)+"/") || !strings.HasSuffix(base, ".tar.gz") || strings.Contains(a.Key, "..") {
 		return nil, userErr("not a backup of this account")
 	}
-	store, _, err := a.Dest.open(ctx)
+	store, _, err := a.Dest.open(ctx, h.realPath(resticHosts))
 	if err != nil {
 		return nil, err
 	}

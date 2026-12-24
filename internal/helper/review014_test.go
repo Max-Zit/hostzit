@@ -275,7 +275,8 @@ func TestCertInstallKeepsPair(t *testing.T) {
 	}
 }
 
-// The PowerDNS API and EmailZit's panel are closed to hosting accounts too.
+// The PowerDNS API, EmailZit's panel and its local services (Rspamd,
+// Valkey, the policy guard) are closed to hosting accounts too.
 func TestFirewallLocalServices(t *testing.T) {
 	h, _, root, _ := newTest(t)
 	h.PDNS.URL = "http://127.0.0.1:8085/api/v1/servers/localhost"
@@ -285,7 +286,7 @@ func TestFirewallLocalServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(root, "etc", "hostzit", "firewall.nft"))
-	if !strings.Contains(string(b), "oif lo tcp dport { 8085, 8442, 8443, 8444 } counter reject") {
+	if !strings.Contains(string(b), "oif lo tcp dport { 6379, 8085, 8442, 8443, 8444, 10032, 11332, 11333, 11334 } counter reject") {
 		t.Fatalf("table:\n%s", b)
 	}
 	for raw, want := range map[string]int{"": 8081, "http://127.0.0.1:8081/api": 8081, "http://[::1]:9000/x": 9000, "http://localhost:8099/": 8099,

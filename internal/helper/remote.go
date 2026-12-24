@@ -71,11 +71,13 @@ func (d RemoteDest) key(parts ...string) string {
 	return strings.Join(parts, "/")
 }
 
-// open connects to the destination; for SFTP it also reports the host key.
-func (d RemoteDest) open(ctx context.Context) (remoteStore, string, error) {
+// open connects to the destination; for SFTP it also reports the host key,
+// which must match the one in knownHosts (an OpenSSH known_hosts file:
+// restic's, see checkKnownHost).
+func (d RemoteDest) open(ctx context.Context, knownHosts string) (remoteStore, string, error) {
 	switch d.Type {
 	case "sftp":
-		return openSFTP(ctx, d)
+		return openSFTP(ctx, d, knownHosts)
 	case "s3":
 		if d.Bucket == "" || d.AccessKey == "" || d.SecretKey == "" {
 			return nil, "", userErr("enter the bucket and the access keys")
@@ -95,7 +97,7 @@ type sftpStore struct {
 	c    *sftp.Client
 }
 
-func openSFTP(ctx context.Context, d RemoteDest) (remoteStore, string, error) {
+func openSFTP(ctx context.Context, d RemoteDest, knownHosts string) (remoteStore, string, error) {
 	if d.Host == "" || d.User == "" {
 		return nil, "", userErr("enter the server and the user")
 	}
@@ -115,12 +117,12 @@ func openSFTP(ctx context.Context, d RemoteDest) (remoteStore, string, error) {
 	}
 	seen := ""
 	cfg := &ssh.ClientConfig{User: d.User, Auth: auth, Timeout: 20 * time.Second,
-		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
+		HostKeyCallback: func(host string, remote net.Addr, k ssh.PublicKey) error {
 			seen = ssh.FingerprintSHA256(k)
 			if d.HostKey != "" && d.HostKey != seen {
 				return fmt.Errorf("the server's host key changed (%s, expected %s)", seen, d.HostKey)
 			}
-			return nil
+			return checkKnownHost(knownHosts, host, remote, k)
 		}}
 	addr := net.JoinHostPort(d.Host, strconv.Itoa(d.Port))
 	var dl net.Dialer
@@ -128,6 +130,7 @@ func openSFTP(ctx context.Context, d RemoteDest) (remoteStore, string, error) {
 	if err != nil {
 		return nil, seen, userErr("cannot connect: " + err.Error())
 	}
+	cfg.HostKeyAlgorithms = knownHostAlgos(knownHosts, addr, raw.RemoteAddr())
 	sc, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
 	if err != nil {
 		_ = raw.Close()

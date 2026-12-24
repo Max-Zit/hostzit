@@ -84,9 +84,10 @@ func (h *Helper) siteStats(ctx context.Context, a statsArgs) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/goaccess", "-", "--no-global-config", "--no-progress", "--no-query-string", "--ignore-panel=HOSTS", "--ignore-panel=GEO_LOCATION",
-		`--log-format=%h - [%x] "%r" %s %b "%R" "%u" %T %^`, "--datetime-format=%Y-%m-%dT%H:%M:%S%z", "-o", "json") // #nosec G204 -- fixed program and arguments
+	argv := goaccessArgv()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed program and arguments
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+	cmd.WaitDelay = pipeWaitDelay
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -202,4 +203,28 @@ func init() {
 	moreOps = append(moreOps, func(h *Helper) {
 		h.ops["site.stats"] = op{handle(h.siteStats), false}
 	})
+}
+
+// goaccessArgv runs GoAccess as an unprivileged throw-away user in a
+// sandbox: the log lines are written by visitors of the website, and a
+// flaw in the parser must not run as root. The helper (root) opens the
+// logs and feeds them over stdin; GoAccess gets no network, no devices,
+// no writable file system, the homes, logs and HostZit's data hidden, no capabilities
+// and a time and memory limit. Only its JSON report comes back on stdout.
+func goaccessArgv() []string {
+	props := []string{
+		"DynamicUser=yes", "PrivateNetwork=yes", "PrivateDevices=yes", "PrivateTmp=yes", "PrivateIPC=yes",
+		"ProtectSystem=strict", "ProtectHome=yes",
+		"InaccessiblePaths=-/var/lib -/var/log -/var/spool -/var/cache -/var/backups -/var/mail -/etc/hostzit -/etc/ssl/private -/root -/srv",
+		"ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes",
+		"ProtectProc=invisible", "ProcSubset=pid", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX",
+		"RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes",
+		"SystemCallArchitectures=native", "UMask=0077", "MemoryMax=2G", "RuntimeMaxSec=600", "Nice=10",
+	}
+	argv := []string{"systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--setenv=LANG=C.UTF-8"}
+	for _, p := range props {
+		argv = append(argv, "-p", p)
+	}
+	return append(argv, "--", "/usr/bin/goaccess", "-", "--no-global-config", "--no-progress", "--no-query-string", "--ignore-panel=HOSTS", "--ignore-panel=GEO_LOCATION",
+		`--log-format=%h - [%x] "%r" %s %b "%R" "%u" %T %^`, "--datetime-format=%Y-%m-%dT%H:%M:%S%z", "-o", "json")
 }
