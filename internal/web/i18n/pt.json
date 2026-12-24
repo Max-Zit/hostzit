@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "A ligação terminou em ambos os lados.",
   "The log is empty.": "O registo está vazio.",
   "The malware scan was started.": "A análise de malware foi iniciada.",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "Decide a entrada mais específica: um endereço bloqueado dentro de uma rede permitida é recusado, e um endereço isolado permitido dentro de uma rede bloqueada pode abrir o site.",
   "The move was started. The result is in the job list and the audit log.": "A migração foi iniciada. O resultado está na lista de tarefas e no log de auditoria.",
   "The name is already used.": "O nome já está a ser usado.",
   "The network settings were applied.": "As definições de rede foram aplicadas.",

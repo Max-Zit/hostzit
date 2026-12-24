@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "De koppeling is aan beide kanten beëindigd.",
   "The log is empty.": "Het logboek is leeg.",
   "The malware scan was started.": "De malwarescan is gestart.",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "De meest specifieke regel beslist: een geblokkeerd adres binnen een toegestaan netwerk wordt geweigerd, en een los toegestaan adres binnen een geblokkeerd netwerk mag de site openen.",
   "The move was started. The result is in the job list and the audit log.": "De verhuizing is gestart. Het resultaat staat in de takenlijst en het auditlogboek.",
   "The name is already used.": "De naam is al in gebruik.",
   "The network settings were applied.": "De netwerkinstellingen zijn toegepast.",

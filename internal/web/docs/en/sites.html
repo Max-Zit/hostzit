@@ -24,7 +24,7 @@
 <h2 id="access">Access and protection</h2>
 <ul>
   <li><b>Web application firewall</b> (ModSecurity with the OWASP Core Rule Set, tuned for WordPress) blocks SQL injection, cross-site scripting and scanners. <b>Only log</b> notes what it would block without blocking (to test first). <b>Firewall: latest requests</b> lists blocked requests with the rules that matched; <b>Rule … off</b> switches a rule off for this website when a legitimate request was blocked. The administrator installs the firewall once under Settings → Sign-in and security.</li>
-  <li><b>Only these addresses</b> / <b>Blocked addresses</b>: IP rules for the whole website.</li>
+  <li><b>Only these addresses</b> / <b>Blocked addresses</b>: IP rules for the whole website. The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.</li>
   <li><b>Hotlink protection</b>: other websites cannot embed your images and videos.</li>
   <li><b>Folders with a password</b>: visitors of a folder must enter a user name and password.</li>
 </ul>

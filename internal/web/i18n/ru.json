@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "Связь разорвана с обеих сторон.",
   "The log is empty.": "Журнал пуст.",
   "The malware scan was started.": "Проверка на вредоносные программы запущена.",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "Решает самая точная запись: адрес, заблокированный внутри разрешённой сети, отклоняется, а отдельный адрес, разрешённый внутри заблокированной сети, может открыть сайт.",
   "The move was started. The result is in the job list and the audit log.": "Перенос запущен. Результат — в списке задач и журнале аудита.",
   "The name is already used.": "Это имя уже используется.",
   "The network settings were applied.": "Сетевые настройки применены.",

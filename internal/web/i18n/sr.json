@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "Veza je prekinuta na obe strane.",
   "The log is empty.": "Log je prazan.",
   "The malware scan was started.": "Skeniranje malvera je pokrenuto.",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "Odlučuje najkonkretniji unos: adresa blokirana unutar dozvoljene mreže se odbija, a pojedinačna adresa dozvoljena unutar blokirane mreže može da otvori sajt.",
   "The move was started. The result is in the job list and the audit log.": "Premeštanje je pokrenuto. Rezultat je u listi poslova i u dnevniku aktivnosti.",
   "The name is already used.": "Naziv se već koristi.",
   "The network settings were applied.": "Mrežna podešavanja su primenjena.",

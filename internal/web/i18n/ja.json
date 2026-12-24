@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "連携は両側で終了しました。",
   "The log is empty.": "ログは空です。",
   "The malware scan was started.": "マルウェアスキャンを開始しました。",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "最も具体的な項目が優先されます。許可したネットワーク内でブロックしたアドレスは拒否され、ブロックしたネットワーク内で個別に許可したアドレスはサイトを開けます。",
   "The move was started. The result is in the job list and the audit log.": "移行を開始しました。結果はジョブ一覧と監査ログにあります。",
   "The name is already used.": "この名前はすでに使われています。",
   "The network settings were applied.": "ネットワーク設定を適用しました。",

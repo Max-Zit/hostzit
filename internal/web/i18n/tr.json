@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "Bağlantı iki tarafta da sonlandırıldı.",
   "The log is empty.": "Günlük boş.",
   "The malware scan was started.": "Kötü amaçlı yazılım taraması başlatıldı.",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "En belirgin kayıt karar verir: izin verilen bir ağın içinde engellenen adres reddedilir, engellenen bir ağın içinde tek başına izin verilen adres siteyi açabilir.",
   "The move was started. The result is in the job list and the audit log.": "Taşıma başlatıldı. Sonuç görev listesinde ve denetim günlüğündedir.",
   "The name is already used.": "Bu ad zaten kullanılıyor.",
   "The network settings were applied.": "Ağ ayarları uygulandı.",

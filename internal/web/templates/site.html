@@ -82,6 +82,7 @@
       <label><span>{{.T "Only these addresses may open the site"}} <small>{{.T "optional"}}</small></span><textarea name="ip_allow" rows="3" class="mono small" spellcheck="false" placeholder="203.0.113.0/24">{{join $s.IPAllow "\n"}}</textarea></label>
       <label><span>{{.T "Blocked addresses"}} <small>{{.T "optional"}}</small></span><textarea name="ip_deny" rows="3" class="mono small" spellcheck="false" placeholder="198.51.100.7">{{join $s.IPDeny "\n"}}</textarea></label>
     </div>
+    <p class="small muted">{{.T "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site."}}</p>
     <label class="check"><input type="checkbox" name="lockout_ok"><span class="small">{{.T "I know my own address is not in the allowed list"}}</span></label>
     <div><button class="secondary">{{.T "Save"}}</button></div>
   </form>

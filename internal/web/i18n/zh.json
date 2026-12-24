@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "关联已在两侧结束。",
   "The log is empty.": "日志为空。",
   "The malware scan was started.": "恶意软件扫描已开始。",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "以最具体的条目为准：允许网段内被屏蔽的地址会被拒绝，被屏蔽网段内单独允许的地址可以打开网站。",
   "The move was started. The result is in the job list and the audit log.": "迁移已开始。结果见任务列表和审计日志。",
   "The name is already used.": "该名称已被使用。",
   "The network settings were applied.": "网络设置已应用。",

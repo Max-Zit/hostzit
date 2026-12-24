@@ -1112,6 +1112,7 @@
   "The link is ended on both sides.": "Propojení bylo ukončeno na obou stranách.",
   "The log is empty.": "Protokol je prázdný.",
   "The malware scan was started.": "Kontrola malwaru byla spuštěna.",
+  "The most specific entry decides: an address blocked inside an allowed network is refused, and a single address allowed inside a blocked network may open the site.": "Rozhoduje nejpřesnější položka: adresa blokovaná uvnitř povolené sítě je odmítnuta a jednotlivá adresa povolená uvnitř blokované sítě smí web otevřít.",
   "The move was started. The result is in the job list and the audit log.": "Přesun byl spuštěn. Výsledek je v seznamu úloh a v protokolu auditu.",
   "The name is already used.": "Název se již používá.",
   "The network settings were applied.": "Nastavení sítě bylo použito.",
