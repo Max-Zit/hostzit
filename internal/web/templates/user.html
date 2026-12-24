@@ -4,6 +4,7 @@
 <h1>{{.Data.U.Username}}{{if .Data.U.Disabled}} <span class="badge bad">{{.T "Disabled"}}</span>{{end}}</h1>
 <section class="panel">
   <h2>{{.T "Account"}}</h2>
+  {{with .Data.Links}}<div class="flash warn" role="status">{{template "icon" "alert"}}<span>{{$.T "This administrator owns HostZit's token of the EmailZit link %s: disabling them or making them a viewer stops that link. Pair it again as another administrator first." .}}</span></div>{{end}}
   <form method="post" action="/users/{{.Data.U.ID}}" class="stack">
     <label>{{.T "Full name"}}<input name="display_name" value="{{.Data.U.DisplayName}}"></label>
     <label>{{.T "E-mail"}} <small>{{.T "for company sign-in and notices"}}</small><input type="email" name="email" value="{{.Data.U.Email}}"></label>

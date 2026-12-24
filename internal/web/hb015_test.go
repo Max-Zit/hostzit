@@ -273,3 +273,65 @@ func TestTransferProblemsKeepsSourceRunning(t *testing.T) {
 		t.Fatalf("source suspended: %s", x.Status)
 	}
 }
+
+// R-N1: the link's health looks at the owner of HostZit's token; its
+// refused token never blocks EmailZit's address; the owner's user page
+// warns before the owner is disabled or demoted.
+func TestEmailZitLinkTokenOwner(t *testing.T) {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	f := newFakeEZ(t, nil)
+	f.addresses = []string{"127.0.0.1", "192.0.2.50"}
+	pairEmailZit(t, a, f)
+	l := firstLink(e)
+	tok, err := e.st.APIToken(ctx, l.DNSTokenID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := tok.UserID
+	if body := a.page("/users/" + strconv.FormatInt(owner, 10)); !strings.Contains(body, "owns HostZit") {
+		t.Fatal("no warning on the owner's page")
+	}
+	e.srv.checkEmailZitLinks(ctx)
+	if l := firstLink(e); l.State == "broken" {
+		t.Fatalf("broken with an active owner: %q", l.StateMsg)
+	}
+	// a second administrator demotes the owner to viewer
+	other, err := e.st.CreateUser(ctx, store.NewUser{Username: "root2", Password: "correct horse battery 2", Role: store.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = other
+	if err := e.st.UpdateUser(ctx, owner, "", store.RoleViewer, false); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.checkEmailZitLinks(ctx)
+	if l := firstLink(e); l.State != "broken" || l.StateMsg != msgLinkTokenOwner {
+		t.Fatalf("demoted owner: %q %q", l.State, l.StateMsg)
+	}
+	// disabled: EmailZit's calls are refused but never block its address
+	if err := e.st.UpdateUser(ctx, owner, "", store.RoleAdmin, true); err != nil {
+		t.Fatal(err)
+	}
+	for range 30 {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/zit/info", nil)
+		r.RemoteAddr = "192.0.2.50:4444"
+		w := httptest.NewRecorder()
+		if _, _, ok := e.srv.apiTokenUser(w, r, f.dnsTok); ok {
+			t.Fatal("token of a disabled owner accepted")
+		}
+	}
+	if until, _ := e.st.BlockedUntil(ctx, "192.0.2.50"); !until.IsZero() {
+		t.Fatal("EmailZit's address blocked by its link token")
+	}
+	// a guessed token from there still counts
+	for range 30 {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/zit/info", nil)
+		r.RemoteAddr = "192.0.2.50:4444"
+		_, _, _ = e.srv.apiTokenUser(httptest.NewRecorder(), r, "hzt_guessed")
+	}
+	if until, _ := e.st.BlockedUntil(ctx, "192.0.2.50"); until.IsZero() {
+		t.Fatal("guessed tokens no longer block")
+	}
+}

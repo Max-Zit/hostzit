@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/max-zit/hostzit/internal/auth"
 	"github.com/max-zit/hostzit/internal/store"
@@ -59,6 +60,9 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 type userData struct {
 	U    *store.User
 	Self bool
+	// Links: the EmailZit links whose HostZit token the user owns
+	// (disabling or demoting the user stops them)
+	Links string
 }
 
 func (s *Server) loadUser(w http.ResponseWriter, r *http.Request) *store.User {
@@ -86,7 +90,7 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) showUser(w http.ResponseWriter, r *http.Request, status int, u *store.User, errMsg string) {
-	p := &Page{Title: u.Username, Nav: "users", Data: &userData{U: u, Self: u.ID == userFrom(r).ID}}
+	p := &Page{Title: u.Username, Nav: "users", Data: &userData{U: u, Self: u.ID == userFrom(r).ID, Links: strings.Join(s.linksOwnedBy(r.Context(), u.ID), ", ")}}
 	if errMsg != "" {
 		p.Error = translate(s.lang(r, userFrom(r)), errMsg)
 	}

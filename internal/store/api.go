@@ -105,6 +105,10 @@ var ErrTokenExpired = fmt.Errorf("expired: %w", ErrBadToken)
 // owner is no longer an administrator.
 var ErrTokenOwner = fmt.Errorf("owner no longer an administrator: %w", ErrBadToken)
 
+// ErrTokenOwnerDisabled is the ErrBadToken of a real token whose owner is
+// disabled or gone: not a guess (an EmailZit link keeps sending it).
+var ErrTokenOwnerDisabled = fmt.Errorf("owner disabled: %w", ErrBadToken)
+
 // ErrTokenAddress: the token is valid but not allowed from this address.
 var ErrTokenAddress = errors.New("the token may not be used from this address")
 
@@ -276,18 +280,20 @@ func (s *Store) UserByAPIToken(ctx context.Context, token, ip string) (*User, *A
 	if err != nil {
 		return nil, nil, err
 	}
+	// the token comes back with these errors: the caller tells a real
+	// token (an EmailZit link's) from a guess
 	if t.ExpiresAt != nil && s.now().After(*t.ExpiresAt) {
-		return nil, nil, ErrTokenExpired
+		return nil, &t, ErrTokenExpired
 	}
 	if !t.AllowsIP(ip) {
 		return nil, &t, ErrTokenAddress
 	}
 	u, err := s.UserByID(ctx, t.UserID)
 	if err != nil || u.Disabled {
-		return nil, nil, ErrBadToken
+		return nil, &t, ErrTokenOwnerDisabled
 	}
 	if t.Connect && !u.IsAdmin() {
-		return nil, nil, ErrTokenOwner
+		return nil, &t, ErrTokenOwner
 	}
 	_, _ = s.db.Exec(ctx, `UPDATE api_tokens SET last_used=$2, last_ip=$3 WHERE id=$1`, t.ID, s.now(), truncate(ip, 64))
 	return u, &t, nil
