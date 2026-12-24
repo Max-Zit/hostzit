@@ -8,7 +8,7 @@
   <li><b>Redis memorija</b>: korisnik može da uključi sopstveni Redis keš objekata ove veličine (0 = bez Redis-a).</li>
   <li><b>Node.js i Python aplikacije</b>: koliko aplikacija korisnik sme da pokrene (0 = nijednu).</li>
   <li><b>PHP radnici</b> ograničavaju koliko zahteva PHP obrađuje istovremeno; <b>memorija po zahtevu</b> i <b>najveći upload</b> idu u podešavanja PHP-a.</li>
-  <li><b>Mejlova na sat</b> ograničava mejl sa sajtova: računa se svaki pokušaj slanja poruke (i ponovni); poruke koje još nisu pokušane šalju se pre ponovnih pokušaja.</li>
+  <li><b>Mejlova na sat</b> ograničava mejl sa sajtova po <b>primaocima</b>: svaki pokušaj broji svakog primaoca jednom (i ponovni); poruka sa više primalaca od ograničenja po satu se odbija; poruke koje još nisu pokušane šalju se pre ponovnih pokušaja.</li>
   <li><b>SSH</b> daje pristup ljusci; bez njega korisnik ima samo SFTP.</li>
   <li><b>Prijava u dva koraka</b>: korisnici na paketu moraju da podese prijavu u dva koraka pri prvoj prijavi i ne mogu da je isključe (Podešavanja → Prijava i bezbednost mogu je zahtevati za sve korisnike).</li>
 </ul>
