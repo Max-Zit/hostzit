@@ -1510,6 +1510,7 @@
   "stopped": "gestopt",
   "suspended": "opgeschort",
   "terminated": "opgezegd",
+  "the DKIM key of this domain belongs to another customer": "de DKIM-sleutel van dit domein hoort bij een andere klant",
   "the IPv4 address is invalid": "het IPv4-adres is ongeldig",
   "the IPv6 address is invalid": "het IPv6-adres is ongeldig",
   "the SMTP port must be 1–65535": "de SMTP-poort moet tussen 1 en 65535 liggen",

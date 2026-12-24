@@ -1510,6 +1510,7 @@
   "stopped": "durduruldu",
   "suspended": "askıda",
   "terminated": "sonlandırıldı",
+  "the DKIM key of this domain belongs to another customer": "bu alan adının DKIM anahtarı başka bir müşteriye ait",
   "the IPv4 address is invalid": "IPv4 adresi geçersiz",
   "the IPv6 address is invalid": "IPv6 adresi geçersiz",
   "the SMTP port must be 1–65535": "SMTP bağlantı noktası 1–65535 olmalıdır",

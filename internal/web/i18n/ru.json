@@ -1510,6 +1510,7 @@
   "stopped": "остановлено",
   "suspended": "приостановлен",
   "terminated": "расторгнут",
+  "the DKIM key of this domain belongs to another customer": "ключ DKIM этого домена принадлежит другому клиенту",
   "the IPv4 address is invalid": "адрес IPv4 недопустим",
   "the IPv6 address is invalid": "адрес IPv6 недопустим",
   "the SMTP port must be 1–65535": "порт SMTP должен быть от 1 до 65535",

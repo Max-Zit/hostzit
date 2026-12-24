@@ -1510,6 +1510,7 @@
   "stopped": "停止",
   "suspended": "停止中",
   "terminated": "解約済み",
+  "the DKIM key of this domain belongs to another customer": "このドメインの DKIM 鍵は別の顧客のものです",
   "the IPv4 address is invalid": "IPv4 アドレスが無効です",
   "the IPv6 address is invalid": "IPv6 アドレスが無効です",
   "the SMTP port must be 1–65535": "SMTP ポートは 1～65535 にしてください",

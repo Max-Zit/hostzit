@@ -1510,6 +1510,7 @@
   "stopped": "zaustavljeno",
   "suspended": "suspendovan",
   "terminated": "ugašen",
+  "the DKIM key of this domain belongs to another customer": "DKIM ključ ovog domena pripada drugom korisniku",
   "the IPv4 address is invalid": "IPv4 adresa je neispravna",
   "the IPv6 address is invalid": "IPv6 adresa je neispravna",
   "the SMTP port must be 1–65535": "SMTP port mora biti 1–65535",

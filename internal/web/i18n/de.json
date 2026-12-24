@@ -1510,6 +1510,7 @@
   "stopped": "gestoppt",
   "suspended": "gesperrt",
   "terminated": "gekündigt",
+  "the DKIM key of this domain belongs to another customer": "der DKIM-Schlüssel dieser Domain gehört einem anderen Kunden",
   "the IPv4 address is invalid": "die IPv4-Adresse ist ungültig",
   "the IPv6 address is invalid": "die IPv6-Adresse ist ungültig",
   "the SMTP port must be 1–65535": "der SMTP-Port muss 1–65535 sein",

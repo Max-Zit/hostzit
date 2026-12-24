@@ -1510,6 +1510,7 @@
   "stopped": "已停止",
   "suspended": "已暂停",
   "terminated": "已终止",
+  "the DKIM key of this domain belongs to another customer": "此域名的 DKIM 密钥属于另一位客户",
   "the IPv4 address is invalid": "IPv4 地址无效",
   "the IPv6 address is invalid": "IPv6 地址无效",
   "the SMTP port must be 1–65535": "SMTP 端口必须在 1–65535 之间",

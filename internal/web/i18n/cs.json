@@ -1510,6 +1510,7 @@
   "stopped": "zastaveno",
   "suspended": "pozastaveno",
   "terminated": "ukončeno",
+  "the DKIM key of this domain belongs to another customer": "DKIM klíč této domény patří jinému zákazníkovi",
   "the IPv4 address is invalid": "adresa IPv4 je neplatná",
   "the IPv6 address is invalid": "adresa IPv6 je neplatná",
   "the SMTP port must be 1–65535": "port SMTP musí být 1–65535",
