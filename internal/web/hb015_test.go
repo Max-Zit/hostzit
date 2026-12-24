@@ -339,7 +339,7 @@ func TestEmailZitLinkTokenOwner(t *testing.T) {
 }
 
 // R-N2: every address gets its own message; when nothing reached anyone
-// the day's key is released and the next check tries again.
+// it is tried again after an hour.
 func TestNoticePerRecipient(t *testing.T) {
 	e, _, c, _ := logicEnv(t)
 	ctx := context.Background()
@@ -370,11 +370,17 @@ func TestNoticePerRecipient(t *testing.T) {
 	if e.st.NoticeDue(ctx, "disk:shop", 24*time.Hour) {
 		t.Fatal("a delivered notice was released")
 	}
-	// nobody reachable: released, the next run tries again
+	// nobody reachable: tried again after an hour, not at every check
 	refuse["b@example.test"] = true
 	e.srv.notify(ctx, "cert:shop.example.com", c, "Cert", "none")
 	sent = nil
 	delete(refuse, "b@example.test")
+	e.srv.notify(ctx, "cert:shop.example.com", c, "Cert", "none")
+	if len(sent) != 0 {
+		t.Fatalf("retried at once: %v", sent)
+	}
+	later := time.Now().Add(noticeRetry + time.Minute)
+	e.st.SetClock(func() time.Time { return later })
 	e.srv.notify(ctx, "cert:shop.example.com", c, "Cert", "none")
 	if len(sent) != 1 {
 		t.Fatalf("not retried: %v", sent)

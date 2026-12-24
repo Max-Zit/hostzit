@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -91,5 +92,44 @@ func TestCertBudgetKeepsPending(t *testing.T) {
 		if !found {
 			t.Fatalf("after %q: not due in the next round", st)
 		}
+	}
+}
+
+// After a failed connection to the mail server, the other notices of the
+// round do not try it again (each would wait for the timeout); after the
+// back-off they do.
+func TestNoticeMailBackoff(t *testing.T) {
+	e, _, c, _ := logicEnv(t)
+	ctx := context.Background()
+	if err := e.st.SetSetting(ctx, settingMail, MailSettings{Host: "smtp.example.test", Port: 587, Security: "starttls", From: "panel@example.test",
+		Admins: []string{"a@example.test", "b@example.test"}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	e.srv.SetClock(func() time.Time { return now })
+	tries := 0
+	down := true
+	e.srv.mailHook = func(context.Context, []string, string, string) error {
+		tries++
+		if down {
+			return &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+		}
+		return nil
+	}
+	for _, k := range []string{"disk:a", "disk:b", "disk:c"} {
+		e.srv.notify(ctx, k, c, "Disk", "full")
+	}
+	if tries != 1 {
+		t.Fatalf("%d connection attempts in one round", tries)
+	}
+	down = false
+	now = now.Add(mailBackoff + time.Second)
+	e.srv.notify(ctx, "disk:d", c, "Disk", "full")
+	if tries != 3 {
+		t.Fatalf("after the back-off: %d attempts", tries)
+	}
+	// a refused address is no connection failure
+	if mailConnFailure(errors.New("550 no such user")) || !mailConnFailure(&net.OpError{Op: "dial", Err: errors.New("x")}) {
+		t.Fatal("mailConnFailure")
 	}
 }

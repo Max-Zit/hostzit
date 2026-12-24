@@ -117,6 +117,11 @@ type Server struct {
 	tokenFails tokenLimiter
 	// mailHook replaces the SMTP delivery of sendMail (tests)
 	mailHook func(ctx context.Context, to []string, subject, body string) error
+	// mailDownUntil: no notice tries the mail server before this (unix
+	// nanoseconds; see mailBackoff)
+	mailDownUntil atomic.Int64
+	// noticesRunning: a round of checkNotices is running
+	noticesRunning atomic.Bool
 }
 
 // New creates the server.
