@@ -510,3 +510,30 @@ func TestStatusChangeDuringDeletion(t *testing.T) {
 		t.Fatalf("status %s", cur.Status)
 	}
 }
+
+// leftOutHelper answers db.import like a helper that left objects out.
+type leftOutHelper struct{ Helper }
+
+func (h leftOutHelper) CallAs(ctx context.Context, by, reqID, op string, args, result any) error {
+	if op != "db.import" {
+		return h.Helper.CallAs(ctx, by, reqID, op, args, result)
+	}
+	if r, ok := result.(*helper.DBImportResult); ok {
+		*r = helper.DBImportResult{LeftOut: []string{"trigger orders_bi", "view big_orders"}, File: "hostzit-left-out-shop_wp.sql"}
+	}
+	return nil
+}
+
+// The objects an import left out are named in the job's notes, with the
+// file that holds their statements; the database itself counts as loaded.
+func TestImportNotesLeftOutObjects(t *testing.T) {
+	e, _, c, _ := logicEnv(t)
+	e.srv.help = leftOutHelper{e.hp}
+	rep := &ImportReport{}
+	if err := e.srv.importDB(context.Background(), "test", c, "shop_wp", ".hz-import/mysql-shop_wp.sql", rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) != 0 || len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "trigger orders_bi, view big_orders") || !strings.Contains(rep.Notes[0], "~/hostzit-left-out-shop_wp.sql") {
+		t.Fatalf("report %+v", rep)
+	}
+}

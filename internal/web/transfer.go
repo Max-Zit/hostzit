@@ -200,7 +200,7 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
-		if err := s.call(ctx, by, "db.import", map[string]string{"account": c.Username, "db": name, "file": ".hz-import/mysql-" + db + ".sql"}, nil); err != nil {
+		if err := s.importDB(ctx, by, c, name, ".hz-import/mysql-"+db+".sql", rep); err != nil {
 			rep.problem("database " + name + ": " + storeErr(err))
 			continue
 		}
