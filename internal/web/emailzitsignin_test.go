@@ -412,4 +412,69 @@ func TestSignInWithHostZit(t *testing.T) {
 			t.Errorf("no audit entry %s", want)
 		}
 	}
+
+	// 13. unknown codes never shut the link: far more than the old limit
+	// of 20, then a real code still works (review of 2026-12-24); a new
+	// browser, because the suspension above ended the customer's sessions
+	bs := newS1Browser(t, fa.srv.Client().Transport)
+	_, _, at = bs.open(emailzit, "GET", authorize(la, redirect, challenge), nil)
+	_, _, _ = bs.open(siteOfURL(mustURL(e.panel.URL)), "POST", e.panel.URL+"/login", url.Values{"username": {"shop"}, "password": {"shop password 123"}, "next": {at.Query().Get("next")}})
+	<-callbacks
+	for i := 0; i < 3*tokenFailMax; i++ {
+		if st, _ := exchange(tokA, "unknown-code-"+strings.Repeat("x", i%7), verifier, redirect); st != http.StatusBadRequest {
+			t.Fatalf("unknown code %d: %d", i, st)
+		}
+	}
+	if st, out := exchange(tokA, code(bs), verifier, redirect); st != 200 || out["assertion"] == nil {
+		t.Fatalf("a real code after many unknown ones: %d %v", st, out)
+	}
+	if e.srv.tokenFails.limited(tokenSigninCode + " " + la.ID) {
+		t.Fatal("unknown codes were counted for the link")
+	}
+	// 14. failures of real codes count for that customer on that link
+	// only: the customer is stopped, nobody else is (the count starts
+	// afresh: step 8 left one failure)
+	e.srv.tokenFails.mu.Lock()
+	delete(e.srv.tokenFails.fails, tokenSigninCode+" "+la.ID+" "+shop.UUID)
+	e.srv.tokenFails.mu.Unlock()
+	for i := 0; i < tokenFailMax; i++ {
+		if st, _ := exchange(tokA, code(bs), "wrong-verifier-0123456789-0123456789-0123456789", redirect); st != http.StatusBadRequest {
+			t.Fatalf("wrong verifier %d: %d", i, st)
+		}
+	}
+	if st, _ := exchange(tokA, code(bs), verifier, redirect); st != http.StatusTooManyRequests {
+		t.Fatalf("customer after %d failed codes: %d", tokenFailMax, st)
+	}
+	if !e.srv.tokenFails.limited(tokenSigninCode+" "+la.ID+" "+shop.UUID) || e.srv.tokenFails.limited(tokenSigninCode+" "+la.ID+" "+other.UUID) ||
+		e.srv.tokenFails.limited(tokenSigninCode+" "+lb.ID+" "+shop.UUID) {
+		t.Fatal("the failures of one customer reached another customer or link")
+	}
+	// the window passes
+	e.srv.tokenFails.mu.Lock()
+	e.srv.tokenFails.now = func() time.Time { return time.Now().Add(tokenFailWindow + time.Minute) }
+	e.srv.tokenFails.mu.Unlock()
+	if st, _ := exchange(tokA, code(bs), verifier, redirect); st != 200 {
+		t.Fatalf("after the window: %d", st)
+	}
+}
+
+// The log of unknown codes: at most one line a minute per link, with the
+// count since the last line.
+func TestSigninUnknownCodesLog(t *testing.T) {
+	u := &signinUnknown{seen: map[string]*signinUnknownCount{}}
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	if n := u.note("ez1", t0); n != 1 {
+		t.Fatalf("first: %d", n)
+	}
+	for i := 0; i < 5; i++ {
+		if n := u.note("ez1", t0.Add(time.Second)); n != 0 {
+			t.Fatalf("within the minute: %d", n)
+		}
+	}
+	if n := u.note("ez2", t0.Add(time.Second)); n != 1 {
+		t.Fatalf("another link: %d", n)
+	}
+	if n := u.note("ez1", t0.Add(61*time.Second)); n != 6 {
+		t.Fatalf("after the minute: %d", n)
+	}
 }
