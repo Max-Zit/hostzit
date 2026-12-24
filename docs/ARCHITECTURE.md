@@ -20,12 +20,12 @@ that a bug in a web page cannot become root.
 |---|---|
 | `hostzit-server` | Go, one binary: admin panel, customer panel, REST API, schedulers (certificates, usage, updates). Runs as the unprivileged `hostzit` user. PostgreSQL for its own data. |
 | `hostzit-helper` | Go, root. The only privileged part. Listens on a Unix socket, accepts a short allow-list of typed operations, validates every argument again, renders system configuration from its own templates, applies it atomically and checks it (`nginx -t`, `php-fpm -t`, `named-checkzone`-like checks) before reloading. A stop (update, reboot) lets the operations in flight finish for up to 20 s (`KillMode=mixed`), so a change is never cut between its files, its test and its reload, and nothing new starts meanwhile. |
-| `hostzit-cage` | Go, small. Starts a process **as an account and inside that account's cage** (section 3): SSH/SFTP sessions, cron jobs, WP-CLI, the file manager worker, Git later. |
+| Cage | Not a program of its own: `hostzit-helper cage-mount` builds each account's cage (section 3), and the helper starts commands **as the account inside that cage** with `systemd-run` (WP-CLI, the file manager worker, Git, database imports); cron jobs, PHP-FPM, Redis and applications are units with the cage as their root directory. |
 | Nginx | Front web server for all sites (HTTP/1.1, HTTP/2, HTTP/3/QUIC), TLS, static files, limits. Debian package. |
 | PHP-FPM | Several PHP versions side by side (Debian + the sury.org repository, to confirm). **One FPM master per account and PHP version**, so each account has its own processes, cgroup and mount namespace. |
 | PowerDNS Authoritative | Authoritative DNS with the PostgreSQL backend (own `pdns` database, GPLv2, separate program). DNSSEC, NOTIFY/AXFR to secondaries. |
 | MariaDB | Customer databases (WordPress). Customer PostgreSQL later. |
-| OpenSSH | SFTP/SSH for customers, every session forced through `hostzit-cage`. |
+| OpenSSH | SFTP/SSH for customers, every session chrooted into the account's cage (sshd drop-in). |
 | nftables | Firewall, brute-force bans (sets with timeouts), outbound SMTP block per account. |
 | Later | WAF (ModSecurity v3 + OWASP CRS, or Coraza — lab test first), ClamAV, Redis per account, Node.js/Python apps. |
 
@@ -83,22 +83,36 @@ Layers, all on by default in shared mode:
    `hostzit-web` (nginx reads static files; other accounts cannot). PHP and
    all tools run as the account user, so `wp-config.php` is 0600 and nginx
    never needs to read it.
-2. **systemd slice per account** (`hostzit-a-<account>.slice`) — cgroups v2
+2. **systemd slice per account** (`hz-<account>.slice`) — cgroups v2
    limits from the package: CPU (`CPUQuota`), memory (`MemoryHigh` +
    `MemoryMax`, no swap storm), IO (`IOWeight`, optional read/write
-   bandwidth), processes (`TasksMax`). Everything the account runs — PHP-FPM,
-   cron, SSH, WP-CLI, the file manager — lands in this slice, so limits and
-   usage graphs cover all of it.
-3. **Private mount namespace ("cage")**: the system is
-   read-only; `/home` contains only the account's own home; private `/tmp` and
-   `/var/tmp`; minimal `/dev`; `/proc` mounted with `hidepid=invisible`, so
-   processes of others are invisible; no other accounts' PHP sockets or
-   MariaDB data visible. For PHP-FPM this is done by systemd unit sandboxing
-   (`ProtectSystem=strict`, `TemporaryFileSystem=/home`, `BindPaths=`,
-   `PrivateTmp`, `ProtectProc=invisible`, `NoNewPrivileges`, `RestrictSUIDSGID`,
-   `SystemCallFilter=@system-service`, …); for SSH and cron the same set is
-   applied by `hostzit-cage` through `systemd-run` into the account's slice.
-   One mechanism for everything, maintained by systemd.
+   bandwidth), processes (`TasksMax`). PHP-FPM, cron jobs, Redis,
+   applications, WP-CLI and the file manager run in this slice; SSH sessions
+   run in the user's `user-<uid>.slice`, which gets the same limits through
+   a drop-in. So limits and usage graphs cover all of it.
+3. **Cage: a root directory per account**. `hz-cage-<account>.service`
+   (`hostzit-helper cage-mount`) builds `/var/lib/hostzit/cages/<account>`
+   from bind mounts: `/usr` and the needed `/etc` folders read-only, the
+   account's own home (nothing else under `/home`), its private `/tmp` and
+   `/var/tmp`, its mail spool, the MariaDB socket; `/etc/passwd` and
+   `/etc/group` list only root, the account and the web group; other homes,
+   `/etc/hostzit`, `/etc/nginx` and the systemd units are simply not there.
+   Every unit of the account uses it as `RootDirectory=` with
+   `MountAPIVFS=yes`, `ProtectProc=invisible` and `ProcSubset=pid` (processes
+   of others are invisible), `PrivateDevices`, `NoNewPrivileges`,
+   `RestrictSUIDSGID`, an empty `CapabilityBoundingSet`,
+   `RestrictNamespaces` and `LockPersonality`. PHP-FPM adds
+   `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`,
+   `ProtectControlGroups`, `ProtectClock`, `ProtectHostname`,
+   `RestrictRealtime`, `SystemCallArchitectures=native` and
+   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`; cron jobs and the
+   commands the panel runs for the account (`systemd-run` into its slice)
+   use the base set. SSH and SFTP sessions are chrooted into the same cage
+   (`ChrootDirectory` in sshd's drop-in; SFTP-only accounts get
+   `internal-sftp`). There is no system-call filter
+   (`SystemCallFilter=`) on the account's units: it breaks debuggers
+   (strace, gdb) and some Node.js and Chromium builds; it may come later as
+   an option after lab tests.
 4. **Disk quotas** (user quotas on the `/home` file system, ext4 or XFS) for
    files; database size counted from MariaDB and added to the account's usage;
    inode limits.
@@ -187,7 +201,7 @@ actions (terminate account, change server settings), signed self-update with
 
 ## 6. WordPress toolkit (first application)
 
-Uses WP-CLI (GPLv2, separate program) run through `hostzit-cage` as the
+Uses WP-CLI (GPLv2, separate program) run in the account's cage as the
 account; WordPress itself is downloaded from wordpress.org at install time.
 
 - Install (version, language, admin user, sane defaults), detect existing
