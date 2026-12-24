@@ -419,3 +419,61 @@ func TestPurgeRechecksStatus(t *testing.T) {
 		t.Fatalf("due customer kept: %v", err)
 	}
 }
+
+// R-N5: turning four-eyes approval off waits for a second administrator;
+// approval texts name what goes; an approved deletion runs as a job.
+func TestFourEyesOffNeedsApproval(t *testing.T) {
+	e, a, c, _ := logicEnv(t)
+	ctx := context.Background()
+	a.ok("/users", url.Values{"username": {"second"}, "password": {"second admin pw 1"}, "role": {"admin"}})
+	sec := url.Values{"session_hours": {"8"}, "idle_minutes": {"30"}, "max_attempts": {"5"}, "window_minutes": {"15"}, "block_minutes": {"30"}, "four_eyes": {"on"}}
+	a.ok("/settings/security", sec)
+	sec.Del("four_eyes")
+	a.ok("/settings/security", sec)
+	if !e.srv.fourEyes(ctx) {
+		t.Fatal("one administrator turned four-eyes approval off")
+	}
+	list, _ := e.st.Approvals(ctx)
+	if len(list) != 1 || list[0].Action != actionFourEyesOff || list[0].Status != "pending" {
+		t.Fatalf("approvals %+v", list)
+	}
+	off := list[0].ID
+	// texts name the package and the customer
+	a.ok("/packages/1/delete", url.Values{})
+	a.ok("/customers/"+itoa(c.ID)+"/delete", url.Values{"confirm": {"shop"}})
+	list, _ = e.st.Approvals(ctx)
+	var texts []string
+	for _, x := range list {
+		texts = append(texts, x.Summary)
+	}
+	all := strings.Join(texts, " | ")
+	if !strings.Contains(all, "Delete the package P (p)") || !strings.Contains(all, "Delete the customer shop") {
+		t.Fatalf("texts: %s", all)
+	}
+	b := e.client(e.admin.URL)
+	b.ok("/login", url.Values{"username": {"second"}, "password": {"second admin pw 1"}})
+	b.ok("/account/password", url.Values{"current": {"second admin pw 1"}, "password": {"second admin pw 2"}, "password2": {"second admin pw 2"}})
+	for _, x := range list {
+		if x.Action == "customer.delete" {
+			b.ok("/approvals/"+itoa(x.ID)+"/approve", url.Values{})
+		}
+	}
+	e.srv.Wait()
+	if _, err := e.st.CustomerByRef(ctx, "shop"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("approved deletion not done: %v", err)
+	}
+	jobs, _ := e.st.Jobs(ctx, 10)
+	found := false
+	for _, j := range jobs {
+		if j.Kind == "customer.delete" && j.Status == "done" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the approved deletion did not run as a job")
+	}
+	b.ok("/approvals/"+itoa(off)+"/approve", url.Values{})
+	if e.srv.fourEyes(ctx) {
+		t.Fatal("four-eyes approval still on after the approval")
+	}
+}

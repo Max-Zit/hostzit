@@ -437,16 +437,42 @@ func (s *Server) handleCustomerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.fourEyes(r.Context()) {
-		s.askApproval(w, r, "/customers/"+strconv.FormatInt(c.ID, 10), "customer.delete", "customer:"+c.Username, "Delete the customer "+c.Username+" with all files",
+		s.askApproval(w, r, "/customers/"+strconv.FormatInt(c.ID, 10), "customer.delete", "customer:"+c.Username, customerDeleteSummary(c),
 			map[string]string{"customer": strconv.FormatInt(c.ID, 10)})
 		return
 	}
-	if err := s.deleteAccount(r.Context(), actor(r), c); err != nil {
+	// in the background with its own context: a large account takes long,
+	// and a closed browser tab must not stop the deletion half-way
+	if _, err := s.startCustomerDelete(actor(r), clientIP(r), c, nil); err != nil {
 		s.redirectErr(w, r, "/customers/"+strconv.FormatInt(c.ID, 10), storeErr(err))
 		return
 	}
-	s.audit(r, "customer.delete", "customer:"+c.Username, "account and all its files deleted")
-	s.redirect(w, r, "/customers", "The customer and all files were deleted.")
+	s.redirect(w, r, "/customers", "The deletion was started. The result is in the job list and the audit log.")
+}
+
+// customerDeleteSummary is the approval text of a customer's deletion: it
+// names the account and what goes with it.
+func customerDeleteSummary(c *store.Customer) string {
+	name := c.Username
+	if c.DisplayName != "" && c.DisplayName != c.Username {
+		name += " (" + c.DisplayName + ")"
+	}
+	return "Delete the customer " + name + " with all websites, files, databases and DNS zones"
+}
+
+// startCustomerDelete deletes a customer as a background job; done (if
+// set) gets the result (an approval records it).
+func (s *Server) startCustomerDelete(by, ip string, c *store.Customer, done func(context.Context, error)) (*store.Job, error) {
+	return s.runJob("customer.delete", &c.ID, c.Username, func(ctx context.Context) error {
+		err := s.deleteAccount(ctx, by, c)
+		if err == nil {
+			_ = s.store.Audit(ctx, by, ip, "customer.delete", "customer:"+c.Username, "account and all its files deleted")
+		}
+		if done != nil {
+			done(ctx, err)
+		}
+		return err
+	})
 }
 
 // ---- packages
@@ -614,7 +640,11 @@ func (s *Server) overNewLimits(ctx context.Context, lang string, old, p *store.P
 func (s *Server) handlePackageDelete(w http.ResponseWriter, r *http.Request) {
 	id, _ := pathID(r, "id")
 	if s.fourEyes(r.Context()) {
-		s.askApproval(w, r, "/packages", "package.delete", "package:"+strconv.FormatInt(id, 10), "Delete package "+strconv.FormatInt(id, 10), map[string]string{"package": strconv.FormatInt(id, 10)})
+		summary := "Delete the package " + strconv.FormatInt(id, 10)
+		if p, err := s.store.PackageByID(r.Context(), id); err == nil {
+			summary = "Delete the package " + p.Name + " (" + p.Slug + ")"
+		}
+		s.askApproval(w, r, "/packages", "package.delete", "package:"+strconv.FormatInt(id, 10), summary, map[string]string{"package": strconv.FormatInt(id, 10)})
 		return
 	}
 	if err := s.store.DeletePackage(r.Context(), id); err != nil {

@@ -982,6 +982,7 @@ func TestDeletedCustomerLeavesNoEmailZitEntry(t *testing.T) {
 		t.Fatal("the delete form does not say that the mail stays in EmailZit")
 	}
 	a.ok(loc+"/delete", url.Values{"confirm": {"gone"}})
+	e.srv.Wait() // the deletion runs in the background
 	if _, ok := e.srv.customerLinkMap(ctx)[c.UUID]; ok {
 		t.Fatal("the deleted customer is still mapped to its EmailZit")
 	}

@@ -33,6 +33,11 @@ func (s *Server) askApproval(w http.ResponseWriter, r *http.Request, back, actio
 	s.redirect(w, r, back, "A second administrator must approve this. It is listed under Approvals.")
 }
 
+// actionFourEyesOff turns four-eyes approval off: that too waits for a
+// second administrator, or one administrator could turn it off and then
+// delete alone.
+const actionFourEyesOff = "settings.four_eyes_off"
+
 // runApproved does an approved action.
 func (s *Server) runApproved(ctx context.Context, by string, a *store.Approval) error {
 	switch a.Action {
@@ -49,6 +54,10 @@ func (s *Server) runApproved(ctx context.Context, by string, a *store.Approval) 
 	case "package.delete":
 		id, _ := strconv.ParseInt(a.Params["package"], 10, 64)
 		return s.store.DeletePackage(ctx, id)
+	case actionFourEyesOff:
+		x := s.security(ctx)
+		x.FourEyes = false
+		return s.store.SetSetting(ctx, settingSecurity, x)
 	}
 	return errors.New("unknown action")
 }
@@ -81,7 +90,29 @@ func (s *Server) handleApprovalDecide(approve bool) http.HandlerFunc {
 			s.redirect(w, r, "/approvals", "Rejected.")
 			return
 		}
-		err = s.runApproved(r.Context(), by+" (approved, asked by "+a.RequestedBy+")", a)
+		by = by + " (approved, asked by " + a.RequestedBy + ")"
+		if a.Action == "customer.delete" {
+			// a deletion runs in the background with its own context (a
+			// large account takes long; a closed tab must not stop it)
+			id, _ := strconv.ParseInt(a.Params["customer"], 10, 64)
+			c, err := s.store.CustomerByID(r.Context(), id)
+			if err == nil {
+				ip := clientIP(r)
+				_, err = s.startCustomerDelete(by, ip, c, func(ctx context.Context, derr error) {
+					_ = s.store.FinishApproval(ctx, a.ID, derr)
+					_ = s.store.Audit(ctx, by, ip, "approval.approve", a.Target, a.Summary+" approved (asked by "+a.RequestedBy+"): "+errText(derr))
+				})
+			}
+			if err != nil {
+				_ = s.store.FinishApproval(r.Context(), a.ID, err)
+				s.audit(r, "approval.approve", a.Target, "%s approved (asked by %s): %v", a.Summary, a.RequestedBy, errText(err))
+				s.redirectErr(w, r, "/approvals", storeErr(err))
+				return
+			}
+			s.redirect(w, r, "/approvals", "Approved. The deletion runs in the background; the result is in the job list and the audit log.")
+			return
+		}
+		err = s.runApproved(r.Context(), by, a)
 		_ = s.store.FinishApproval(r.Context(), a.ID, err)
 		s.audit(r, "approval.approve", a.Target, "%s approved (asked by %s): %v", a.Summary, a.RequestedBy, errText(err))
 		if err != nil {
