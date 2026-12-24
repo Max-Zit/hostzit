@@ -1,13 +1,11 @@
 package helper
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -103,12 +101,24 @@ func (h *Helper) importDelete(_ context.Context, a importFileArgs) (any, error) 
 	return nil, h.Sys.Remove(p)
 }
 
+// importFileTime: when an archive arrived in the import folder (a variable
+// for tests, which cannot set a change time).
+var importFileTime = func(fi os.FileInfo) time.Time {
+	if c := changeTime(fi); c.After(fi.ModTime()) {
+		return c
+	}
+	return fi.ModTime()
+}
+
 type importPruneArgs struct {
 	Days int `json:"days"`
 }
 
 // importPrune removes archives older than Days from the import folder, and
-// the .part files of downloads that never finished.
+// the .part files of downloads that never finished. The age counts from
+// the later of the modification and the change time: a copy that keeps
+// the original modification time (rsync -a, scp -p of an archive made
+// months ago) is as new as the copy.
 func (h *Helper) importPrune(_ context.Context, a importPruneArgs) (any, error) {
 	if a.Days < 1 || a.Days > 3650 {
 		return nil, userErr("invalid number of days")
@@ -126,7 +136,7 @@ func (h *Helper) importPrune(_ context.Context, a importPruneArgs) (any, error) 
 			continue
 		}
 		fi, err := e.Info()
-		if err != nil || !fi.ModTime().Before(limit) {
+		if err != nil || !importFileTime(fi).Before(limit) {
 			continue
 		}
 		if h.Sys.Remove(filepath.Join(ImportDir, name)) == nil {
@@ -223,9 +233,13 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	home := hosting.HomeDir(a.Account)
 	// the dump is read as the account in its cage (never by root through a
 	// link the account placed) and checked like a restore point's dump
-	// (dumpscan.go): the owners (DEFINER) of its views, triggers and
-	// routines decide how it is loaded; a dump that switches database or
-	// names owners outside the account is not loaded at all
+	// (dumpscan.go). A dump that switches database is not loaded, and
+	// neither is one with owners (DEFINER) of views, triggers or routines,
+	// whoever they are: the dump is written by the customer (an archive of
+	// another server, or the customer's own), and a loader that may name
+	// owners (SET USER) turns dynamic SQL or a trigger in it into rights
+	// of another user. Such objects are made by hand in the database
+	// manager, where everything is owned by the customer's own user.
 	catArgv := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), "/usr/bin/cat", "--", home+"/"+rel)
 	scan, err := h.scanDump(ctx, catArgv)
 	if err != nil {
@@ -234,17 +248,15 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	if scan.Refused != "" {
 		return nil, userErr("this database dump is not imported: " + scan.Refused)
 	}
-	if why := ownDefiners(a.Account, scan.Definers); why != "" {
-		return nil, userErr("this database dump is not imported: " + why)
-	}
 	if len(scan.Definers) > 0 {
-		return h.dbImportDefiners(ctx, a, catArgv)
+		return nil, userErr("this database dump is not imported: " + DumpOwnersNote)
 	}
 	// the one-request user of the database manager (hzq_<account>_<random>,
 	// made with CREATE USER): a fixed name such as <account>_hzimp could be
 	// a user of the customer, which the import took over and then dropped.
-	// It cannot name other owners, so a dump changed after the check
-	// fails instead of creating objects of someone else.
+	// It has no SET USER right and no right outside the database, so a dump
+	// changed after the check (or one that builds its statements at run
+	// time) still creates nothing owned by someone else.
 	_, cnf, cleanup, err := h.tempDBUser(ctx, a.Account, uid, []string{a.DB})
 	if err != nil {
 		return nil, err
@@ -257,106 +269,9 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	return nil, nil
 }
 
-// dbImportDefiners loads a dump whose views, triggers and routines are
-// owned by the account's own database users, the way a restore point is
-// restored (rbackupRestoreDB): the dump is copied once into root's private
-// folder (read as the account in its cage), that copy is checked again and
-// loaded, so the bytes loaded are the bytes checked; the user may name the
-// account's users as owners (definerDBUser), and whatever the load made is
-// checked as root afterwards (objects of other owners are dropped).
-func (h *Helper) dbImportDefiners(ctx context.Context, a dbImportArgs, catArgv []string) (any, error) {
-	_ = h.Sys.Mkdir(rootPrivateDir, 0o700, 0, 0)
-	full := h.realPath(rootPrivateDir + "/" + randomName(".hzimp-", ".sql"))
-	defer os.Remove(full)
-	if err := h.runToFile(ctx, catArgv, full); err != nil {
-		return nil, userErr("the database dump could not be read, nothing was imported: " + tail(err.Error(), 300))
-	}
-	f, err := os.Open(full) // #nosec G304 -- root's own new file
-	if err != nil {
-		return nil, err
-	}
-	scan, err := dumpDefiners(f)
-	_ = f.Close()
-	if err != nil {
-		return nil, err
-	}
-	if scan.Refused != "" {
-		return nil, userErr("this database dump is not imported: " + scan.Refused)
-	}
-	if why := ownDefiners(a.Account, scan.Definers); why != "" {
-		return nil, userErr("this database dump is not imported: " + why)
-	}
-	user, cnf, cleanup, err := h.definerDBUser(ctx, a.Account, []string{a.DB})
-	if err != nil {
-		return nil, userErr("no database user for the import: " + tail(err.Error(), 200))
-	}
-	defer cleanup()
-	out, err := h.loadFile(ctx, full, dbRestoreArgv(cnf, a.DB))
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-	msg := h.dropForeignDBObjects(cctx, a.Account, a.DB)
-	cancel()
-	if msg != "" {
-		return nil, userErr("import failed: " + msg)
-	}
-	if err != nil {
-		return nil, userErr("import failed: " + strings.ReplaceAll(tail(out+" "+err.Error(), 400), user, "import"))
-	}
-	return nil, nil
-}
-
-// runToFile runs argv and writes its output into a new root-owned file
-// (full: the real path), without holding it in memory.
-func (h *Helper) runToFile(ctx context.Context, argv []string, full string) error {
-	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
-		out, err := o.Run(ctx, nil, argv[0], argv[1:]...)
-		if err != nil {
-			return fmt.Errorf("%v %s", err, tail(string(out), 200))
-		}
-		return h.writeAccountTmp(full, 0, out)
-	}
-	f, err := h.createAccountTmp(full, 0)
-	if err != nil {
-		return err
-	}
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed programs, validated arguments
-	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
-	var stderr bytes.Buffer
-	c.Stdout, c.Stderr = f, &stderr
-	c.WaitDelay = pipeWaitDelay
-	err = c.Run()
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return fmt.Errorf("%v %s", err, tail(stderr.String(), 200))
-	}
-	return nil
-}
-
-// loadFile runs argv with a root-owned file as its input and returns the
-// error output.
-func (h *Helper) loadFile(ctx context.Context, full string, argv []string) (string, error) {
-	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
-		in, err := os.ReadFile(full) // #nosec G304 -- root's own file (tests)
-		if err != nil {
-			return "", err
-		}
-		out, err := o.Run(ctx, in, argv[0], argv[1:]...)
-		return string(out), err
-	}
-	f, err := os.Open(full) // #nosec G304 -- root's own file
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed programs, validated arguments
-	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
-	var out bytes.Buffer
-	c.Stdin, c.Stdout, c.Stderr = f, &out, &out
-	c.WaitDelay = pipeWaitDelay
-	err = c.Run()
-	return tail(out.String(), 2000), err
-}
+// DumpOwnersNote is the problem of an import whose dump has owners
+// (DEFINER) of views, triggers or routines (db.import).
+const DumpOwnersNote = "views, triggers or routines with owners are not imported automatically: import them by hand in the database manager"
 
 type backupArgs struct {
 	Account  string   `json:"account"`

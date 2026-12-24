@@ -142,7 +142,10 @@ func (s *Server) sendMail(ctx context.Context, to []string, subject, body string
 // notify sends a notice once per day per key. Every address gets its own
 // message (one refused address, such as a customer's mailbox that no
 // longer exists, must not keep the administrators from theirs); when
-// nobody got it, the day's key is released so the next check tries again.
+// nobody got it, it is tried again after an hour (noticeRetry). After a
+// failed connection to the mail server no further notice tries it for a
+// few minutes (mailBackoff): one round of checks waited once for the
+// timeout, not once per notice.
 func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subject, body string) {
 	m := s.mailSettings(ctx)
 	if slices.Contains(m.Off, noticeKind(key)) {
@@ -160,8 +163,15 @@ func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subj
 			to = append(to, c.Email)
 		}
 		for _, t := range to {
+			if s.mailDown() {
+				s.log.Warn("notification not sent: the mail server was not reachable a moment ago", "subject", subject, "to", t)
+				break
+			}
 			if err := s.sendMail(ctx, []string{t}, subject, body); err != nil {
 				s.log.Warn("notification not sent", "subject", subject, "to", t, "err", err)
+				if mailConnFailure(err) {
+					s.mailDownUntil.Store(s.now().Add(mailBackoff).UnixNano())
+				}
 				continue
 			}
 			delivered++
@@ -179,7 +189,7 @@ func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subj
 		delivered += n
 	}
 	if delivered == 0 {
-		_ = s.store.ReleaseNotice(context.WithoutCancel(ctx), key)
+		_ = s.store.RetryNotice(context.WithoutCancel(ctx), key, 24*time.Hour, noticeRetry)
 	}
 }
 
@@ -400,4 +410,28 @@ func noticeChoices(m MailSettings) []noticeChoice {
 		out = append(out, noticeChoice{Key: k, Label: noticeLabels[k], On: !slices.Contains(m.Off, k)})
 	}
 	return out
+}
+
+const (
+	// noticeRetry: a notice that reached nobody is tried again after this.
+	noticeRetry = time.Hour
+	// mailBackoff: after a failed connection to the mail server, notices
+	// do not try it again for this long.
+	mailBackoff = 5 * time.Minute
+)
+
+// mailDown: a connection to the mail server failed a moment ago.
+func (s *Server) mailDown() bool {
+	return s.now().UnixNano() < s.mailDownUntil.Load()
+}
+
+// mailConnFailure: the mail server could not be reached at all (no
+// connection, a timeout), unlike a refused address.
+func mailConnFailure(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "dial"
 }

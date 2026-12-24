@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -171,6 +172,10 @@ func TestImportManifestLimit(t *testing.T) {
 // R-N10: archives go after an import, by hand, and after 30 days.
 func TestImportArchivesDeleted(t *testing.T) {
 	h, _, root, _ := newTest(t)
+	// a test cannot set a change time: count the modification time only
+	orig := importFileTime
+	importFileTime = func(fi os.FileInfo) time.Time { return fi.ModTime() }
+	t.Cleanup(func() { importFileTime = orig })
 	dir := filepath.Join(root, "var/lib/hostzit/import")
 	_ = os.MkdirAll(dir, 0o700)
 	for _, n := range []string{"cpmove-shop.tar.gz", "hostzit-old.tar.gz", "hostzit-new.tar.gz", ".hostzit-x.tar.gz.part", "notes.txt"} {
@@ -331,4 +336,66 @@ func testHostKey(t *testing.T) ssh.PublicKey {
 		t.Fatal(err)
 	}
 	return k
+}
+
+// An archive copied with its old modification time kept (rsync -a,
+// scp -p) is as new as the copy: import.prune keeps it.
+func TestImportPruneKeepsFreshCopies(t *testing.T) {
+	h, _, root, _ := newTest(t)
+	dir := filepath.Join(root, "var/lib/hostzit/import")
+	_ = os.MkdirAll(dir, 0o700)
+	p := filepath.Join(dir, "cpmove-old.tar.gz")
+	_ = os.WriteFile(p, []byte("x"), 0o600)
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	_ = os.Chtimes(p, old, old)
+	if r := call(t, h, "import.prune", map[string]int{"days": ImportKeepDays}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("a fresh copy with an old modification time was deleted")
+	}
+}
+
+// /home as a link: the read-only view shows under the resolved path and is
+// found there; a missing view or an unresolvable home still fails.
+func TestReadOnlyHomeSymlinkedHome(t *testing.T) {
+	line := func(target, opts string) string {
+		return "36 35 98:0 / " + target + " " + opts + " master:1 - ext4 /dev/root rw,errors=continue\n"
+	}
+	resolve := func(p string) (string, error) { return strings.Replace(p, "/home/", "/srv/home/", 1), nil }
+	info := line("/", "rw") + line("/srv/home/shop", "ro,nosuid,nodev,noexec,nosymfollow")
+	if err := roHomeCheck(strings.NewReader(info), "/home/shop", resolve); err != nil {
+		t.Fatalf("linked /home: %v", err)
+	}
+	if err := roHomeCheck(strings.NewReader(line("/", "rw")), "/home/shop", resolve); err == nil {
+		t.Fatal("missing view accepted")
+	}
+	if err := roHomeCheck(strings.NewReader(info), "/home/shop", func(string) (string, error) { return "", errors.New("gone") }); err == nil {
+		t.Fatal("unresolvable home accepted")
+	}
+	same := func(p string) (string, error) { return p, nil }
+	if err := roHomeCheck(strings.NewReader(line("/", "rw")+line("/home/shop", "ro,nosymfollow")), "/home/shop", same); err != nil {
+		t.Fatalf("plain /home: %v", err)
+	}
+}
+
+// The nightly run (wait) waits for a restore point of the same account
+// that is still being made, instead of failing after a few seconds.
+func TestNightlyRestorePointWaits(t *testing.T) {
+	h, _ := ownerTest(t)
+	oldShort, oldLong := backupLockWait, rbackupWaitLong
+	backupLockWait, rbackupWaitLong = 20*time.Millisecond, 5*time.Second
+	defer func() { backupLockWait, rbackupWaitLong = oldShort, oldLong }()
+	unlock, err := lockRBackup(context.Background(), "shop", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		unlock()
+	}()
+	dest := RemoteDest{Type: "local", Path: "/var/backups/hostzit"}
+	if r := call(t, h, "rbackup.run", map[string]any{"dest": dest, "account": "shop", "wait": true}); !r.OK {
+		t.Fatalf("the nightly run did not wait: %+v", r)
+	}
 }

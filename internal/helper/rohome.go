@@ -70,6 +70,18 @@ func mountOptions(r io.Reader, target string) ([]string, bool) {
 	return opts, found
 }
 
+// roHomeCheck verifies the read-only view of home after the mount: the
+// kernel resolves links in the mount target, so on a server whose /home
+// is a link (to /srv/home, say) the mount shows under the resolved path,
+// and that is the one looked for. A missing mount still fails.
+func roHomeCheck(mountinfo io.Reader, home string, resolve func(string) (string, error)) error {
+	real, err := resolve(home)
+	if err != nil {
+		return errors.New(roHomeCmd + ": the home cannot be resolved: " + err.Error())
+	}
+	return roHomeVerify(mountinfo, real)
+}
+
 // roHomeVerify checks that the mount at home is read-only and follows no links.
 func roHomeVerify(mountinfo io.Reader, home string) error {
 	opts, ok := mountOptions(mountinfo, home)

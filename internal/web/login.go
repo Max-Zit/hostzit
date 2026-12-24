@@ -302,7 +302,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusTooManyRequests, "login", p)
 		return
 	}
-	u, err := s.store.CheckPassword(r.Context(), d.Username, r.FormValue("password"))
+	u, err := s.store.CheckPassword(s.hashCtx(r), d.Username, r.FormValue("password"))
 	if err == nil && !rightPanel(panelOf(r), u) {
 		err = store.ErrNotFound // the other panel's users do not exist here
 	}

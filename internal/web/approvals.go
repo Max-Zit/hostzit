@@ -38,6 +38,11 @@ func (s *Server) askApproval(w http.ResponseWriter, r *http.Request, back, actio
 // delete alone.
 const actionFourEyesOff = "settings.four_eyes_off"
 
+// actionUserAdmin makes a user an active administrator (created as one,
+// promoted, or enabled again): under four-eyes approval a single
+// administrator cannot add a second one who then approves alone.
+const actionUserAdmin = "user.admin"
+
 // runApproved does an approved action.
 func (s *Server) runApproved(ctx context.Context, by string, a *store.Approval) error {
 	switch a.Action {
@@ -54,6 +59,13 @@ func (s *Server) runApproved(ctx context.Context, by string, a *store.Approval) 
 	case "package.delete":
 		id, _ := strconv.ParseInt(a.Params["package"], 10, 64)
 		return s.store.DeletePackage(ctx, id)
+	case actionUserAdmin:
+		id, _ := strconv.ParseInt(a.Params["user"], 10, 64)
+		u, err := s.store.UserByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.store.UpdateUser(ctx, u.ID, u.DisplayName, store.RoleAdmin, false)
 	case actionFourEyesOff:
 		x := s.security(ctx)
 		x.FourEyes = false

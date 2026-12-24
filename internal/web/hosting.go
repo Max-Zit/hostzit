@@ -669,7 +669,14 @@ func (s *Server) Run(ctx context.Context) {
 			return
 		case <-usage.C:
 			s.collectUsage(ctx)
-			s.checkNotices(ctx)
+			// in its own goroutine: a slow mail server must not hold up
+			// this loop; a round still running is not started twice
+			if s.noticesRunning.CompareAndSwap(false, true) {
+				go func() {
+					defer s.noticesRunning.Store(false)
+					s.checkNotices(ctx)
+				}()
+			}
 			go s.syncAllMail(ctx)
 			go s.mailFailureNotices(ctx)
 			go s.checkEmailZitLinks(ctx) // a broken link shows within ten minutes

@@ -135,9 +135,10 @@ func (s *Store) NoticeDue(ctx context.Context, key string, period time.Duration)
 	return err == nil && tag.RowsAffected() == 1
 }
 
-// ReleaseNotice forgets that a notice was sent (nothing reached anyone), so
-// the next check tries again instead of waiting a day.
-func (s *Store) ReleaseNotice(ctx context.Context, key string) error {
-	_, err := s.db.Exec(ctx, `DELETE FROM notices WHERE key=$1`, key)
+// RetryNotice: a notice of the given period reached nobody; it is due
+// again after retry instead of after the whole period (and not at every
+// check: during an outage of the mail server each check waited for it).
+func (s *Store) RetryNotice(ctx context.Context, key string, period, retry time.Duration) error {
+	_, err := s.db.Exec(ctx, `UPDATE notices SET sent_at=$2 WHERE key=$1`, key, s.now().Add(retry-period))
 	return err
 }

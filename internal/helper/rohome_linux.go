@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -60,7 +61,7 @@ func RunReadOnlyHome(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", roHomeCmd, err)
 	}
-	err = roHomeVerify(f, home)
+	err = roHomeCheck(f, home, filepath.EvalSymlinks)
 	_ = f.Close()
 	if err != nil {
 		return err

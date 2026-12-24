@@ -146,12 +146,12 @@ func (s *Store) CheckPassword(ctx context.Context, username, password string) (*
 	err := s.db.QueryRow(ctx, `SELECT id, password_hash, disabled FROM users WHERE lower(username)=lower($1)`, strings.TrimSpace(username)).
 		Scan(&id, &hash, &disabled)
 	if err != nil {
-		if berr := auth.BurnTime(password); berr != nil && errors.Is(notFound(err), ErrNotFound) {
+		if berr := auth.BurnTimeCtx(ctx, password); berr != nil && errors.Is(notFound(err), ErrNotFound) {
 			return nil, berr // busy: not an answer about the user
 		}
 		return nil, notFound(err)
 	}
-	ok, err := auth.VerifyPassword(hash, password)
+	ok, err := auth.VerifyPasswordCtx(ctx, hash, password)
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +345,11 @@ func (s *Store) PasswordHash(ctx context.Context, userID int64) (string, error) 
 func (s *Store) SetPasswordHash(ctx context.Context, userID int64, hash string) error {
 	if !strings.HasPrefix(hash, "$argon2id$v=19$") || len(hash) > 300 || strings.ContainsAny(hash, " \r\n") {
 		return errors.New("invalid password hash")
+	}
+	// no higher cost than this server's own hashes (a moved account
+	// with m=2 GiB would make each of its sign-ins that expensive)
+	if err := auth.CheckHash(hash); err != nil {
+		return err
 	}
 	_, err := s.db.Exec(ctx, `UPDATE users SET password_hash=$2, must_change_password=false WHERE id=$1`, userID, hash)
 	return err

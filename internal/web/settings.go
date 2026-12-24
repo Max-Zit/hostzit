@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -72,7 +73,9 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 	asked := false
 	if old.FourEyes && !x.FourEyes {
 		x.FourEyes = true
-		if _, err := s.requestApproval(r, actionFourEyesOff, "settings", "Turn off four-eyes approval", map[string]string{}); err != nil {
+		// one request at a time: while one waits, saving again only
+		// saves the other settings
+		if _, err := s.requestApproval(r, actionFourEyesOff, "settings", "Turn off four-eyes approval", map[string]string{}); err != nil && !errors.Is(err, store.ErrApprovalPending) {
 			s.showSecurity(w, r, http.StatusConflict, x, storeErr(err))
 			return
 		}

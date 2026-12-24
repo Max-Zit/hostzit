@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -60,7 +61,7 @@ func (s *Server) verifyOwnPassword(r *http.Request, u *store.User, pw string) er
 	if !ok {
 		return errStepUpBlocked
 	}
-	_, err := s.store.CheckPassword(r.Context(), u.Username, pw)
+	_, err := s.store.CheckPassword(s.hashCtx(r), u.Username, pw)
 	switch {
 	case err == nil:
 		return nil
@@ -190,4 +191,15 @@ func (s *Server) refusalStatus(w http.ResponseWriter, err error) int {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusTooManyRequests
+}
+
+// hashCtx is the context of a password check of r: the server itself and
+// the never-blocked addresses may use the hashing slot that ordinary
+// addresses leave free, so a flood of sign-ins from outside does not lock
+// the administrators out.
+func (s *Server) hashCtx(r *http.Request) context.Context {
+	if s.guard.exempt(r.Context(), clientIP(r)) {
+		return auth.WithReservedSlot(r.Context())
+	}
+	return r.Context()
 }

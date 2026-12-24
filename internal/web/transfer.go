@@ -511,6 +511,10 @@ type transferData struct {
 }
 
 // targetCall calls the target's API.
+// jobStatesHeader: a source panel that knows the job status "problems"
+// says so (apiJob answers "failed" to older ones for a move's import).
+const jobStatesHeader = "X-HostZit-Job-States"
+
 func targetCall(ctx context.Context, base, token, fp, method, path string, body any, out any) error {
 	var rd io.Reader
 	if body != nil {
@@ -523,6 +527,7 @@ func targetCall(ctx context.Context, base, token, fp, method, path string, body 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(jobStatesHeader, "done failed problems")
 	resp, err := helper.TransferClient(fp, time.Minute).Do(req)
 	if err != nil {
 		return err

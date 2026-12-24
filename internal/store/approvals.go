@@ -22,18 +22,37 @@ type Approval struct {
 	Result      string
 }
 
+// approvalLock is the class of the advisory lock that makes the check for
+// a pending request and the insert one step (two requests at the same
+// moment both saw none).
+const approvalLock = 7263301
+
+// ErrApprovalPending: the same action on the same target already waits.
+var ErrApprovalPending = errors.New("this action is already waiting for approval")
+
 // RequestApproval stores a pending action (one per action and target).
 func (s *Store) RequestApproval(ctx context.Context, a *Approval) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, approvalLock, a.Action+" "+a.Target); err != nil {
+		return err
+	}
 	var n int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE status='pending' AND action=$1 AND target=$2`, a.Action, a.Target).Scan(&n); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE status='pending' AND action=$1 AND target=$2`, a.Action, a.Target).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
-		return errors.New("this action is already waiting for approval")
+		return ErrApprovalPending
 	}
 	p, _ := json.Marshal(a.Params)
-	return s.db.QueryRow(ctx, `INSERT INTO approvals(action, target, summary, params, requested_by, requested_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
-		a.Action, a.Target, truncate(a.Summary, 300), p, a.RequestedBy, s.now()).Scan(&a.ID)
+	if err := tx.QueryRow(ctx, `INSERT INTO approvals(action, target, summary, params, requested_by, requested_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+		a.Action, a.Target, truncate(a.Summary, 300), p, a.RequestedBy, s.now()).Scan(&a.ID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Approvals lists pending first, then the newest decided ones.
