@@ -79,6 +79,64 @@ func (h *Helper) importList(_ context.Context, _ struct{}) (any, error) {
 
 var importNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,200}\.(tar\.gz|tgz|tar)$`)
 
+// ImportKeepDays: archives (and leftovers of interrupted downloads) older
+// than this are removed from the import folder by import.prune. They hold
+// whole accounts, mail and database dumps, and were never deleted before.
+const ImportKeepDays = 30
+
+type importFileArgs struct {
+	File string `json:"file"`
+}
+
+// importDelete removes an archive from the import folder (after a
+// successful import, or the administrator's delete button).
+func (h *Helper) importDelete(_ context.Context, a importFileArgs) (any, error) {
+	if !importNameRE.MatchString(a.File) || strings.HasPrefix(a.File, ".") {
+		return nil, userErr("invalid archive name")
+	}
+	p := filepath.Join(ImportDir, a.File)
+	if fi, err := os.Lstat(h.realPath(p)); err != nil || !fi.Mode().IsRegular() {
+		return nil, userErr("archive not found")
+	}
+	return nil, h.Sys.Remove(p)
+}
+
+type importPruneArgs struct {
+	Days int `json:"days"`
+}
+
+// importPrune removes archives older than Days from the import folder, and
+// the .part files of downloads that never finished.
+func (h *Helper) importPrune(_ context.Context, a importPruneArgs) (any, error) {
+	if a.Days < 1 || a.Days > 3650 {
+		return nil, userErr("invalid number of days")
+	}
+	ents, err := h.Sys.ReadDir(ImportDir)
+	if err != nil {
+		return map[string]int{"removed": 0}, nil // no import folder yet
+	}
+	limit := time.Now().Add(-time.Duration(a.Days) * 24 * time.Hour)
+	var removed []string
+	for _, e := range ents {
+		name := e.Name()
+		part := strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".part")
+		if !e.Type().IsRegular() || !importNameRE.MatchString(name) && !part {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil || !fi.ModTime().Before(limit) {
+			continue
+		}
+		if h.Sys.Remove(filepath.Join(ImportDir, name)) == nil {
+			removed = append(removed, name)
+		}
+	}
+	if len(removed) > 0 {
+		h.logf("import folder: removed %d archives older than %d days: %s", len(removed), a.Days, strings.Join(removed, ", "))
+	}
+	return map[string]any{"removed": len(removed), "files": removed}, nil
+}
+
 type stageArgs struct {
 	Account string `json:"account"`
 	File    string `json:"file"` // a name in ImportDir

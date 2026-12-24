@@ -30,7 +30,7 @@
 </ul>
 
 <h2 id="stats">Visitor statistics</h2>
-<p><b>Visitors</b> on the website's page counts the web server's logs of the last month with GoAccess: visitors and requests per day, data sent, the most visited pages, where visitors come from, pages not found, browsers and operating systems. Visitors are counted once a day by address and browser; addresses are not shown. The report is kept for an hour; <b>Update</b> counts again.</p>
+<p><b>Visitors</b> on the website's page counts the web server's logs of the last month with GoAccess: visitors and requests per day, data sent, the most visited pages, where visitors come from, pages not found, browsers and operating systems. Visitors are counted once a day by address and browser; addresses are not shown. The report is kept for an hour; <b>Update</b> counts again. GoAccess runs as a throw-away user without rights, network or file access; HostZit hands it the logs.</p>
 
 <h2 id="redis">Redis object cache</h2>
 <p>When the package includes Redis memory, <b>PHP → Redis object cache</b> starts an own Redis for the account, reachable only by the account through the socket <code>/.sock/redis.sock</code> (no network port). <b>WordPress → the site → Connect to Redis</b> installs and sets up the plugin Redis Object Cache; the panel shows memory, keys and hits, <b>Empty the cache</b> clears it.</p>

@@ -28,6 +28,8 @@ func (h *Helper) registerMore() {
 func init() {
 	moreOps = append(moreOps, func(h *Helper) {
 		h.ops["import.list"] = op{handle(h.importList), false}
+		h.ops["import.delete"] = op{handle(h.importDelete), false}
+		h.ops["import.prune"] = op{handle(h.importPrune), false}
 		h.ops["import.stage"] = op{handle(h.importStage), false}
 		h.ops["db.import"] = op{handle(h.dbImport), false}
 		h.ops["backup.create"] = op{handle(h.backupCreate), false}

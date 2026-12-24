@@ -273,7 +273,7 @@ func (s *Server) handleImportStart(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			_ = s.store.Audit(ctx, by, "local", "import.hostzit", "customer:"+c.Username, importSummary(file, c.Username, rep))
+			_ = s.store.Audit(ctx, by, "local", "import.hostzit", "customer:"+c.Username, importSummary(file, c.Username, rep)+s.finishImport(ctx, by, file, rep))
 			return nil
 		})
 		if err != nil {
@@ -293,7 +293,7 @@ func (s *Server) handleImportStart(w http.ResponseWriter, r *http.Request) {
 		if len(rep.Notes) > 0 {
 			detail += ". Notes: " + strings.Join(rep.Notes, "; ")
 		}
-		_ = s.store.Audit(ctx, by, "local", "import.cpanel", "customer:"+user, detail)
+		_ = s.store.Audit(ctx, by, "local", "import.cpanel", "customer:"+user, detail+s.finishImport(ctx, by, file, rep))
 		return nil
 	})
 	if err != nil {

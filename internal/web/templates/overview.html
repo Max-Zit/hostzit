@@ -8,10 +8,10 @@
   <a class="stat" href="/dns"><span class="si">{{template "icon" "network"}}</span><b>{{.Data.Zones}}</b><span>{{.T "DNS zones"}}</span></a>
   <a class="stat" href="/packages"><span class="si">{{template "icon" "package"}}</span><b>{{.Data.Packages}}</b><span>{{.T "Packages"}}</span></a>
 </div>
-{{if .Data.Problems}}
+{{if or .Data.Problems .Data.OrphanZones}}
 <section class="panel warnbox">
   <h2>{{template "icon" "alert"}}{{.T "To do"}}</h2>
-  <ul>{{range .Data.Problems}}<li>{{$.T .}}</li>{{end}}</ul>
+  <ul>{{range .Data.Problems}}<li>{{$.T .}}</li>{{end}}{{if .Data.OrphanZones}}<li>{{.T "Zones on the DNS server that HostZit does not know: %s. They may be left over from a deleted customer or made by hand; HostZit does not delete them. Remove those you do not need on the server with pdnsutil delete-zone NAME." (join .Data.OrphanZones ", ")}}</li>{{end}}</ul>
 </section>
 {{end}}
 <section class="panel">

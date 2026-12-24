@@ -243,6 +243,28 @@ func (h *Helper) dnsDelete(ctx context.Context, a zoneRef) (any, error) {
 	return nil, err
 }
 
+// DNSZone is a zone on the DNS server (dns.zones).
+type DNSZone struct {
+	Name    string `json:"name"` // without the final dot
+	Kind    string `json:"kind"`
+	Catalog bool   `json:"catalog"` // the catalog zone itself
+}
+
+// dnsZones lists the zones on the DNS server: the panel compares them with
+// its own list (zones left behind by a failed delete).
+func (h *Helper) dnsZones(ctx context.Context, _ struct{}) (any, error) {
+	var zones []pdnsZone
+	if err := h.pdns(ctx, http.MethodGet, "/zones", nil, &zones); err != nil {
+		return nil, err
+	}
+	catalog := h.dnsCatalog()
+	out := make([]DNSZone, 0, len(zones))
+	for _, z := range zones {
+		out = append(out, DNSZone{Name: strings.TrimSuffix(z.Name, "."), Kind: z.Kind, Catalog: z.Kind == "Producer" || z.Kind == "Consumer" || catalog != "" && z.Name == catalog})
+	}
+	return out, nil
+}
+
 // nsec3 sets plain NSEC3 (RFC 9276: no extra iterations, no salt) on a
 // signed zone and tells the secondaries. Not "narrow": PowerDNS computes
 // narrow NSEC3 records on the fly and refuses to transfer such a zone ("not

@@ -532,7 +532,8 @@ func (s *Server) deleteAccount(ctx context.Context, by string, c *store.Customer
 	}
 	for _, z := range zones {
 		if err := s.call(ctx, by, "dns.delete", map[string]any{"zone": z.Name}, nil); err != nil {
-			s.log.Warn("zone not removed from the DNS server", "zone", z.Name, "err", err)
+			s.log.Warn("zone not removed from the DNS server; tried again every hour", "zone", z.Name, "err", err)
+			s.queueZoneDelete(ctx, z.Name)
 		}
 	}
 	dbs, err := s.store.Databases(ctx, c.ID)
@@ -562,6 +563,9 @@ func (s *Server) deleteAccount(ctx context.Context, by string, c *store.Customer
 		return err
 	}
 	s.forgetCustomers(ctx, func(uuid string) bool { return uuid != c.UUID })
+	// its restore points go too: a new customer with the same name must
+	// never see them (in the background: removing them can take long)
+	s.dropRestorePoints(by, c)
 	return nil
 }
 
@@ -655,6 +659,7 @@ func (s *Server) Run(ctx context.Context) {
 				s.syncLocalEmailZit(ctx)
 			}()
 			go s.checkServer(ctx)
+			go s.leftoverRound(ctx) // left-over DNS zones, old import archives
 			_ = s.store.PurgeSessions(ctx)
 			_ = s.store.PruneConnectCodes(ctx)
 			_ = s.store.PruneUsage(ctx)

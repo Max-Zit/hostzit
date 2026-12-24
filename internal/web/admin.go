@@ -30,7 +30,9 @@ type adminOverview struct {
 	InfoErr  string
 	Hosting  HostingSettings
 	Problems []string
-	Jobs     []*store.Job
+	// OrphanZones: zones on the DNS server HostZit does not know (leftovers.go)
+	OrphanZones []string
+	Jobs        []*store.Job
 }
 
 func (s *Server) serverInfo(ctx context.Context) (*helper.Info, error) {
@@ -90,6 +92,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	// website mail HostZit sends itself needs port 25 and reverse DNS
 	d.Problems = append(d.Problems, s.mailProblems(ctx)...)
+	d.OrphanZones = s.orphanZones(ctx)
 	for _, x := range sites {
 		if x.ApplyError != "" {
 			d.Problems = append(d.Problems, "Website "+x.Domain+": "+x.ApplyError)
