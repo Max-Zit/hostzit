@@ -101,12 +101,24 @@ func (h *Helper) importDelete(_ context.Context, a importFileArgs) (any, error) 
 	return nil, h.Sys.Remove(p)
 }
 
+// importFileTime: when an archive arrived in the import folder (a variable
+// for tests, which cannot set a change time).
+var importFileTime = func(fi os.FileInfo) time.Time {
+	if c := changeTime(fi); c.After(fi.ModTime()) {
+		return c
+	}
+	return fi.ModTime()
+}
+
 type importPruneArgs struct {
 	Days int `json:"days"`
 }
 
 // importPrune removes archives older than Days from the import folder, and
-// the .part files of downloads that never finished.
+// the .part files of downloads that never finished. The age counts from
+// the later of the modification and the change time: a copy that keeps
+// the original modification time (rsync -a, scp -p of an archive made
+// months ago) is as new as the copy.
 func (h *Helper) importPrune(_ context.Context, a importPruneArgs) (any, error) {
 	if a.Days < 1 || a.Days > 3650 {
 		return nil, userErr("invalid number of days")
@@ -124,7 +136,7 @@ func (h *Helper) importPrune(_ context.Context, a importPruneArgs) (any, error) 
 			continue
 		}
 		fi, err := e.Info()
-		if err != nil || !fi.ModTime().Before(limit) {
+		if err != nil || !importFileTime(fi).Before(limit) {
 			continue
 		}
 		if h.Sys.Remove(filepath.Join(ImportDir, name)) == nil {

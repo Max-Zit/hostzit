@@ -171,6 +171,10 @@ func TestImportManifestLimit(t *testing.T) {
 // R-N10: archives go after an import, by hand, and after 30 days.
 func TestImportArchivesDeleted(t *testing.T) {
 	h, _, root, _ := newTest(t)
+	// a test cannot set a change time: count the modification time only
+	orig := importFileTime
+	importFileTime = func(fi os.FileInfo) time.Time { return fi.ModTime() }
+	t.Cleanup(func() { importFileTime = orig })
 	dir := filepath.Join(root, "var/lib/hostzit/import")
 	_ = os.MkdirAll(dir, 0o700)
 	for _, n := range []string{"cpmove-shop.tar.gz", "hostzit-old.tar.gz", "hostzit-new.tar.gz", ".hostzit-x.tar.gz.part", "notes.txt"} {
@@ -331,4 +335,22 @@ func testHostKey(t *testing.T) ssh.PublicKey {
 		t.Fatal(err)
 	}
 	return k
+}
+
+// An archive copied with its old modification time kept (rsync -a,
+// scp -p) is as new as the copy: import.prune keeps it.
+func TestImportPruneKeepsFreshCopies(t *testing.T) {
+	h, _, root, _ := newTest(t)
+	dir := filepath.Join(root, "var/lib/hostzit/import")
+	_ = os.MkdirAll(dir, 0o700)
+	p := filepath.Join(dir, "cpmove-old.tar.gz")
+	_ = os.WriteFile(p, []byte("x"), 0o600)
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	_ = os.Chtimes(p, old, old)
+	if r := call(t, h, "import.prune", map[string]int{"days": ImportKeepDays}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("a fresh copy with an old modification time was deleted")
+	}
 }
