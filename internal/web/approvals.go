@@ -61,11 +61,17 @@ func (s *Server) runApproved(ctx context.Context, by string, a *store.Approval) 
 		return s.store.DeletePackage(ctx, id)
 	case actionUserAdmin:
 		id, _ := strconv.ParseInt(a.Params["user"], 10, 64)
+		// a user deleted since the request is not made again (ErrNotFound)
 		u, err := s.store.UserByID(ctx, id)
 		if err != nil {
 			return err
 		}
-		return s.store.UpdateUser(ctx, u.ID, u.DisplayName, store.RoleAdmin, false)
+		// Only the role changes. A user disabled SINCE the request stays
+		// disabled: approving a promotion must not undo another
+		// administrator's later block. Only a request that was itself to
+		// enable a disabled user again ("enable") enables.
+		disabled := u.Disabled && a.Params["enable"] != "1"
+		return s.store.UpdateUser(ctx, u.ID, u.DisplayName, store.RoleAdmin, disabled)
 	case actionFourEyesOff:
 		x := s.security(ctx)
 		x.FourEyes = false

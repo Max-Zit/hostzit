@@ -65,7 +65,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "user.create", "user:"+u.Username, "created user %q with role %s", u.Username, u.Role)
 	if ask {
-		if _, err := s.requestUserAdmin(r, u); err != nil {
+		if _, err := s.requestUserAdmin(r, u, false); err != nil {
 			s.redirectErr(w, r, "/users/"+strconv.FormatInt(u.ID, 10), storeErr(err))
 			return
 		}
@@ -141,7 +141,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "user.update", "user:"+u.Username, "role %s, disabled %v", role, disabled)
 	if ask {
-		if _, err := s.requestUserAdmin(r, u); err != nil && !errors.Is(err, store.ErrApprovalPending) {
+		if _, err := s.requestUserAdmin(r, u, u.Disabled); err != nil && !errors.Is(err, store.ErrApprovalPending) {
 			s.redirectErr(w, r, "/users/"+strconv.FormatInt(u.ID, 10), storeErr(err))
 			return
 		}
@@ -320,8 +320,13 @@ func init() {
 }
 
 // requestUserAdmin asks a second administrator to make u an active
-// administrator (four-eyes approval).
-func (s *Server) requestUserAdmin(r *http.Request, u *store.User) (*store.Approval, error) {
-	return s.requestApproval(r, actionUserAdmin, "user:"+u.Username, "Make "+u.Username+" an administrator",
-		map[string]string{"user": strconv.FormatInt(u.ID, 10)})
+// administrator (four-eyes approval); enable: the request also enables the
+// user again (disabled now). Without it the approval changes only the
+// role, so a user disabled after the request stays disabled.
+func (s *Server) requestUserAdmin(r *http.Request, u *store.User, enable bool) (*store.Approval, error) {
+	p := map[string]string{"user": strconv.FormatInt(u.ID, 10)}
+	if enable {
+		p["enable"] = "1"
+	}
+	return s.requestApproval(r, actionUserAdmin, "user:"+u.Username, "Make "+u.Username+" an administrator", p)
 }
