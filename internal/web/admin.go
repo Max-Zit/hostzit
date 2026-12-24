@@ -474,16 +474,33 @@ func customerDeleteSummary(c *store.Customer) string {
 	return "Delete the customer " + name + " with all websites, files, databases and DNS zones"
 }
 
-// startCustomerDelete deletes a customer as a background job; done (if
-// set) gets the result (an approval records it).
+// startCustomerDelete deletes a customer as a background job (the long
+// time limit of customer.delete); done (if set) gets the result (an
+// approval records it). The job holds the account's status lock, so two
+// deletions of the same customer (and a status change or the purge after
+// the grace period) run one after the other: the second finds the
+// customer gone. The audit entry and done get their own context: a job
+// that ran out of time must still record what happened.
 func (s *Server) startCustomerDelete(by, ip string, c *store.Customer, done func(context.Context, error)) (*store.Job, error) {
 	return s.runJob("customer.delete", &c.ID, c.Username, func(ctx context.Context) error {
-		err := s.deleteAccount(ctx, by, c)
+		err := func() error {
+			defer s.lockStatus(c.ID)()
+			cur, err := s.store.CustomerByID(ctx, c.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				return errors.New("the customer was already deleted")
+			}
+			if err != nil {
+				return err
+			}
+			return s.deleteAccount(ctx, by, cur)
+		}()
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 		if err == nil {
-			_ = s.store.Audit(ctx, by, ip, "customer.delete", "customer:"+c.Username, "account and all its files deleted")
+			_ = s.store.Audit(rctx, by, ip, "customer.delete", "customer:"+c.Username, "account and all its files deleted")
 		}
 		if done != nil {
-			done(ctx, err)
+			done(rctx, err)
 		}
 		return err
 	})

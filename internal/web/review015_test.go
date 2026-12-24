@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/max-zit/hostzit/internal/helper"
 	"github.com/max-zit/hostzit/internal/store"
 )
 
@@ -131,5 +133,72 @@ func TestNoticeMailBackoff(t *testing.T) {
 	// a refused address is no connection failure
 	if mailConnFailure(errors.New("550 no such user")) || !mailConnFailure(&net.OpError{Op: "dial", Err: errors.New("x")}) {
 		t.Fatal("mailConnFailure")
+	}
+}
+
+// customer.delete has the long time limit; two deletions of the same
+// customer run one after the other (the second finds it gone); the
+// approval and the audit entry are written even when the job ran out of
+// time.
+func TestCustomerDeleteJob(t *testing.T) {
+	if helper.OpTimeout("customer.delete") != helper.LongOpTimeout {
+		t.Fatal("customer.delete without the long time limit")
+	}
+	e, _, c, sc := logicEnv(t)
+	ctx := context.Background()
+	j1, err1 := e.srv.startCustomerDelete("test", "local", c, nil)
+	j2, err2 := e.srv.startCustomerDelete("test", "local", c, nil)
+	if err1 != nil || err2 != nil {
+		t.Fatal(err1, err2)
+	}
+	e.srv.jobs.Wait()
+	ok, gone := 0, 0
+	for _, id := range []string{j1.ID, j2.ID} {
+		j, err := e.st.JobByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case j.Status == "done":
+			ok++
+		case strings.Contains(j.Error, "already deleted"):
+			gone++
+		default:
+			t.Fatalf("job %+v", j)
+		}
+	}
+	if ok != 1 || gone != 1 {
+		t.Fatalf("%d done, %d already gone", ok, gone)
+	}
+	if n := sc.called("account.delete"); n != 1 {
+		t.Fatalf("account deleted %d times", n)
+	}
+
+	// out of time: the approval still records the result
+	e2, a2, _, _ := logicEnv(t)
+	a2.ok("/customers/new", url.Values{"username": {"slow"}, "package": {"1"}, "password": {"slow password 123"}})
+	c2, err := e2.st.CustomerByRef(ctx, "slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap := &store.Approval{Action: "customer.delete", Target: "customer:slow", Summary: "delete", RequestedBy: "other"}
+	if err := e2.st.RequestApproval(ctx, ap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e2.st.DecideApproval(ctx, ap.ID, "test", true); err != nil {
+		t.Fatal(err)
+	}
+	e2.srv.jobTimeout = time.Nanosecond
+	if _, err := e2.srv.startCustomerDelete("test", "local", c2, func(rctx context.Context, derr error) {
+		_ = e2.st.FinishApproval(rctx, ap.ID, derr)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e2.srv.jobs.Wait()
+	list, _ := e2.st.Approvals(ctx)
+	for _, x := range list {
+		if x.ID == ap.ID && x.Status == "approved" {
+			t.Fatalf("approval not finished: %+v", x)
+		}
 	}
 }

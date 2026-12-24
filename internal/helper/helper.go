@@ -260,6 +260,8 @@ const LongOpTimeout = 6 * time.Hour
 var longOps = map[string]bool{
 	"rbackup.run": true, "rbackup.forget": true, "rbackup.restore.files": true, "rbackup.restore.db": true, "rbackup.drop": true,
 	"db.import": true, "import.stage": true, "import.mail": true, "import.hostzit": true, "import.cpanel": true,
+	// the job that deletes a whole account (all files, databases, mail)
+	"customer.delete": true,
 }
 
 // ServeConn answers one connection (in-process use in development and tests).
