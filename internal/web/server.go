@@ -72,6 +72,12 @@ type Server struct {
 	ACMEChallengeDir string
 
 	acmeMu sync.Mutex
+	// certOrders: customer id → times of its certificate orders (the
+	// budget in issueCert); guarded by acmeMu
+	certOrders map[int64][]time.Time
+	// lookupHost resolves a name for the certificate checks (nil = the
+	// system resolver; tests)
+	lookupHost func(ctx context.Context, host string) ([]string, error)
 	// panelCert is the CA certificate of the panels (nil: self-signed only).
 	panelCert atomic.Pointer[tls.Certificate]
 	// selfPanelCert is the self-signed certificate of the panels (its pin

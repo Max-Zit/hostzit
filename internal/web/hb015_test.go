@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -552,5 +553,71 @@ func TestAllCustomersPaged(t *testing.T) {
 	// the customer list pages too
 	if body := a.page("/customers"); !strings.Contains(body, "cust4") {
 		t.Fatal("list")
+	}
+}
+
+// R-N8: a name of the valid certificate whose lookup fails for the moment
+// postpones the renewal; a name that does not exist any more is left out.
+func TestRenewalPostponedOnDNSHiccup(t *testing.T) {
+	e, _, _, _ := logicEnv(t)
+	ctx := context.Background()
+	hs := e.srv.hostingSettings(ctx)
+	until := time.Now().Add(20 * 24 * time.Hour)
+	x := &store.Site{ID: 1, Domain: "shop.example.com", WWW: true, CertStatus: "ok", CertNotAfter: &until, CertNames: []string{"shop.example.com", "www.shop.example.com"}}
+	wwwErr := error(&net.DNSError{Err: "i/o timeout", Name: "www.shop.example.com", IsTimeout: true})
+	e.srv.lookupHost = func(_ context.Context, host string) ([]string, error) {
+		if strings.HasPrefix(host, "www.") {
+			return nil, wwwErr
+		}
+		return []string{hs.IPv4}, nil
+	}
+	if _, _, err := e.srv.reachableNames(ctx, hs, x); err == nil || !strings.Contains(err.Error(), "waits") {
+		t.Fatalf("timeout: %v", err)
+	}
+	wwwErr = &net.DNSError{Err: "no such host", Name: "www.shop.example.com", IsNotFound: true}
+	ok, missing, err := e.srv.reachableNames(ctx, hs, x)
+	if err != nil || len(ok) != 1 || len(missing) != 1 {
+		t.Fatalf("gone name: %v %v %v", ok, missing, err)
+	}
+	// without a valid certificate there is nothing to keep: no postponing
+	wwwErr = &net.DNSError{Err: "i/o timeout", IsTimeout: true}
+	x.CertStatus = "failed"
+	if _, _, err := e.srv.reachableNames(ctx, hs, x); err != nil {
+		t.Fatalf("no valid certificate: %v", err)
+	}
+}
+
+// R-b: each account may order at most 10 certificates an hour and 30 a
+// day; other accounts keep theirs.
+func TestCertOrderBudget(t *testing.T) {
+	e, _, _, _ := logicEnv(t)
+	now := time.Now()
+	e.srv.SetClock(func() time.Time { return now })
+	for i := range certOrdersPerHour {
+		if err := e.srv.certBudget(7); err != nil {
+			t.Fatalf("order %d: %v", i+1, err)
+		}
+	}
+	if err := e.srv.certBudget(7); err == nil {
+		t.Fatal("11th order in an hour allowed")
+	}
+	if err := e.srv.certBudget(8); err != nil {
+		t.Fatalf("another account: %v", err)
+	}
+	for h := 1; h <= 2; h++ {
+		now = now.Add(time.Hour)
+		for range certOrdersPerHour {
+			if err := e.srv.certBudget(7); err != nil {
+				t.Fatalf("hour %d: %v", h, err)
+			}
+		}
+	}
+	now = now.Add(time.Hour)
+	if err := e.srv.certBudget(7); err == nil {
+		t.Fatal("31st order in a day allowed")
+	}
+	now = now.Add(24 * time.Hour)
+	if err := e.srv.certBudget(7); err != nil {
+		t.Fatalf("next day: %v", err)
 	}
 }
