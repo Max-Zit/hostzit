@@ -234,13 +234,82 @@ func (h *Helper) firewall(ctx context.Context, a firewallArgs) (any, error) {
 			addrs = append(addrs, s)
 		}
 	}
-	if err := h.Sys.WriteFile("/etc/hostzit/firewall.nft", []byte(FirewallConf(list, in, panel, addrs)), 0o600, 0, 0); err != nil {
+	// the table is checked (nft -c) in a file of its own first and replaces
+	// the loaded one only when nftables accepts it: firewall.nft is loaded
+	// again at every boot, and a broken one left the server without any
+	// firewall after the next restart (overlapping networks in a set were
+	// enough, see MergeNets)
+	conf := []byte(FirewallConf(MergeNets(list), in, panel, addrs))
+	if err := h.Sys.WriteFile(firewallNew, conf, 0o600, 0, 0); err != nil {
 		return nil, err
 	}
-	if _, err := h.Sys.Run(ctx, nil, "nft", "-f", "/etc/hostzit/firewall.nft"); err != nil {
+	defer h.Sys.Remove(firewallNew) //nolint:errcheck
+	if out, err := h.Sys.Run(ctx, nil, "nft", "-c", "-f", firewallNew); err != nil {
+		return nil, userErr("the firewall was not changed, nftables refused the new rules: " + tail(string(out)+" "+err.Error(), 300))
+	}
+	if err := h.Sys.WriteFile(firewallFile, conf, 0o600, 0, 0); err != nil {
+		return nil, err
+	}
+	if _, err := h.Sys.Run(ctx, nil, "nft", "-f", firewallFile); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+const (
+	firewallFile = "/etc/hostzit/firewall.nft"
+	firewallNew  = "/etc/hostzit/firewall.nft.new"
+)
+
+// MergeNets turns a list of addresses and networks into one without
+// overlaps: an address or network inside another one of the list is
+// dropped (and duplicates with it). nftables refuses an interval set
+// whose elements overlap ("conflicting intervals"), e.g. 192.0.2.0/24
+// next to 192.0.2.7. Entries that do not parse stay as they are (the
+// caller cleaned them with hosting.CleanNets).
+func MergeNets(list []string) []string {
+	type net struct {
+		p   netip.Prefix
+		raw string
+	}
+	var nets []net
+	var other []string
+	for _, s := range list {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			a, aerr := netip.ParseAddr(s)
+			if aerr != nil {
+				other = append(other, s)
+				continue
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		nets = append(nets, net{p: p.Masked(), raw: s})
+	}
+	// widest first: a network is kept only when no kept one contains it
+	slices.SortStableFunc(nets, func(a, b net) int { return a.p.Bits() - b.p.Bits() })
+	var kept []net
+	for _, n := range nets {
+		inside := false
+		for _, k := range kept {
+			if k.p.Addr().Is4() == n.p.Addr().Is4() && k.p.Contains(n.p.Addr()) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			kept = append(kept, n)
+		}
+	}
+	out := make([]string, 0, len(kept)+len(other))
+	for _, s := range list {
+		for _, k := range kept {
+			if k.raw == s && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return append(out, other...)
 }
 
 // emailzitPanelPort is the admin panel of EmailZit (agreed default).
@@ -255,9 +324,18 @@ func (h *Helper) localServicePorts() []int {
 	out := []int{pdnsAPIPort(h.PDNS.URL)}
 	if h.Sys.Exists(emailzitMarker) {
 		out = append(out, emailzitPanelPort)
+		out = append(out, emailzitLocalPorts...)
 	}
 	return out
 }
+
+// emailzitLocalPorts are EmailZit's services on 127.0.0.1 that hosting
+// accounts must not reach: Rspamd's proxy/milter (11332), normal worker
+// (11333) and controller (11334, without a password it shows the mail
+// history of every mailbox and changes the spam settings), Valkey/Redis
+// (6379) and EmailZit's policy guard (10032). EmailZit 0.17.1 and later
+// moved the Rspamd ones to unix sockets; they stay here for older ones.
+var emailzitLocalPorts = []int{11332, 11333, 11334, 6379, 10032}
 
 // pdnsAPIPort is the port of a local PowerDNS API address (8081 when the
 // address is not a local one or names no port).

@@ -382,6 +382,7 @@ func (h *Helper) register() {
 	h.ops["db.usage"] = op{handle(h.dbUsage), false}
 	h.ops["dns.apply"] = op{handle(h.dnsApply), false}
 	h.ops["dns.delete"] = op{handle(h.dnsDelete), false}
+	h.ops["dns.zones"] = op{handle(h.dnsZones), false}
 	h.ops["dns.dnssec"] = op{handle(h.dnsDNSSEC), false}
 	h.registerMore()
 }

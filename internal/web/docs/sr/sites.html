@@ -30,7 +30,7 @@
 </ul>
 
 <h2 id="stats">Statistika posetilaca</h2>
-<p><b>Posetioci</b> na stranici sajta broje logove web servera za poslednji mesec pomoću GoAccess-a: posetioce i zahteve po danu, poslate podatke, najposećenije stranice, odakle posetioci dolaze, nepostojeće stranice, pregledače i operativne sisteme. Posetilac se broji jednom dnevno po adresi i pregledaču; adrese se ne prikazuju. Izveštaj se čuva sat vremena; <b>Ažuriraj</b> broji ponovo.</p>
+<p><b>Posetioci</b> na stranici sajta broje logove web servera za poslednji mesec pomoću GoAccess-a: posetioce i zahteve po danu, poslate podatke, najposećenije stranice, odakle posetioci dolaze, nepostojeće stranice, pregledače i operativne sisteme. Posetilac se broji jednom dnevno po adresi i pregledaču; adrese se ne prikazuju. Izveštaj se čuva sat vremena; <b>Ažuriraj</b> broji ponovo. GoAccess radi kao privremeni korisnik bez prava, mreže i pristupa fajlovima; HostZit mu predaje logove.</p>
 
 <h2 id="redis">Redis keš objekata</h2>
 <p>Kada paket uključuje Redis memoriju, <b>PHP → Redis keš objekata</b> pokreće sopstveni Redis naloga, dostupan samo tom nalogu preko socketa <code>/.sock/redis.sock</code> (bez mrežnog porta). <b>WordPress → sajt → Poveži sa Redis-om</b> instalira i podešava plugin Redis Object Cache; panel prikazuje memoriju, ključeve i pogotke, a <b>Isprazni keš</b> ga briše.</p>

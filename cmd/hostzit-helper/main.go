@@ -67,6 +67,11 @@ func run() error {
 	if os.Geteuid() != 0 {
 		return errors.New("the helper must run as root")
 	}
+	if cmd == "backup-ro-exec" {
+		// restic of a backup, in a mount namespace of its own: the home
+		// read-only and without following links, then restic itself
+		return helper.RunReadOnlyHome(args[1:])
+	}
 	out := io.Writer(os.Stderr)
 	if lw, err := logfile.Open("/var/log/hostzit/helper.log", 0o640); err == nil {
 		defer lw.Close()

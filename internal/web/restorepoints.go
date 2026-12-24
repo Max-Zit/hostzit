@@ -48,8 +48,26 @@ func (s *Server) restorePoints(ctx context.Context, c *store.Customer) ([]helper
 		return nil, false, nil
 	}
 	var pts []helper.RestorePoint
-	err := s.call(ctx, "system", "rbackup.points", map[string]any{"dest": d, "account": c.Username}, &pts)
+	err := s.call(ctx, "system", "rbackup.points", rbArgs(d, c, nil), &pts)
 	return pts, true, err
+}
+
+// rbArgs are the arguments of a restore point operation of a customer. The
+// customer's UUID and creation time go with the account name: an account
+// name can be used again after its customer was deleted, and the helper
+// hands out only this customer's restore points (rbOwner).
+func rbArgs(d helper.RemoteDest, c *store.Customer, extra map[string]any) map[string]any {
+	a := map[string]any{"dest": d, "account": c.Username}
+	if c.UUID != "" {
+		a["customer"] = c.UUID
+		if !c.CreatedAt.IsZero() {
+			a["since"] = c.CreatedAt.UTC()
+		}
+	}
+	for k, v := range extra {
+		a[k] = v
+	}
+	return a
 }
 
 // handleRestorePointNow makes a restore point of the account now (at most once an hour).
@@ -83,7 +101,7 @@ func (s *Server) backupPoint(ctx context.Context, by string, d helper.RemoteDest
 	_, dbs, manifest := s.backupRequest(ctx, c)
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
-	return s.call(cctx, by, "rbackup.run", map[string]any{"dest": d, "account": c.Username, "dbs": dbs, "manifest": manifest}, nil)
+	return s.call(cctx, by, "rbackup.run", rbArgs(d, c, map[string]any{"dbs": dbs, "manifest": manifest}), nil)
 }
 
 type restorePointData struct {
@@ -145,7 +163,7 @@ func (s *Server) handleRestorePoint(w http.ResponseWriter, r *http.Request) {
 		acc = strings.TrimPrefix(acc+"/"+part, "/")
 		v.Crumbs = append(v.Crumbs, crumb{Name: part, Path: acc})
 	}
-	args := map[string]any{"dest": d, "account": c.Username, "snapshot": p.ID, "path": rel}
+	args := rbArgs(d, c, map[string]any{"snapshot": p.ID, "path": rel})
 	if err := s.call(ctx, "system", "rbackup.ls", args, &v.Entries); err != nil {
 		v.Err = storeErr(err)
 	}
@@ -172,7 +190,7 @@ func (s *Server) pointManifest(ctx context.Context, d helper.RemoteDest, c *stor
 	var res struct {
 		Manifest string `json:"manifest"`
 	}
-	if err := s.call(ctx, "system", "rbackup.manifest", map[string]any{"dest": d, "account": c.Username, "snapshot": snap}, &res); err != nil {
+	if err := s.call(ctx, "system", "rbackup.manifest", rbArgs(d, c, map[string]any{"snapshot": snap}), &res); err != nil {
 		return nil, err
 	}
 	var m Manifest
@@ -201,7 +219,7 @@ func (s *Server) handleRestoreFiles(w http.ResponseWriter, r *http.Request) {
 	toFolder := r.FormValue("to") != "place"
 	by := actor(r)
 	if _, err := s.runJob("backup.restore", &c.ID, c.Username+" "+rel, func(ctx context.Context) error {
-		return s.call(ctx, by, "rbackup.restore.files", map[string]any{"dest": d, "account": c.Username, "snapshot": p.ID, "path": rel, "to_folder": toFolder}, nil)
+		return s.call(ctx, by, "rbackup.restore.files", rbArgs(d, c, map[string]any{"snapshot": p.ID, "path": rel, "to_folder": toFolder}), nil)
 	}); err != nil {
 		s.redirectErr(w, r, pointURL(p.ID, path.Dir(rel)), storeErr(err))
 		return
@@ -243,7 +261,7 @@ func (s *Server) handleRestoreDB(w http.ResponseWriter, r *http.Request) {
 	}
 	by := actor(r)
 	if _, err := s.runJob("backup.restore", &c.ID, c.Username+" "+db, func(ctx context.Context) error {
-		return s.call(ctx, by, "rbackup.restore.db", map[string]any{"dest": d, "account": c.Username, "snapshot": p.ID, "db": db}, nil)
+		return s.call(ctx, by, "rbackup.restore.db", rbArgs(d, c, map[string]any{"snapshot": p.ID, "db": db}), nil)
 	}); err != nil {
 		s.redirectErr(w, r, pointURL(p.ID, ""), storeErr(err))
 		return

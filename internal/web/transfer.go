@@ -133,11 +133,11 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	}
 	file = filepath.Base(file)
 	if err := s.call(ctx, by, "import.stage", map[string]string{"account": c.Username, "file": file}, nil); err != nil {
-		return rep, c, err
+		return nil, nil, s.undoImport(ctx, by, c, err)
 	}
 	var top, home helper.WorkerResp
 	if err := s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: ".hz-import"}}, &top); err != nil {
-		return rep, c, err
+		return nil, nil, s.undoImport(ctx, by, c, err)
 	}
 	_ = s.call(ctx, by, "files", map[string]any{"account": c.Username, "req": helper.WorkerReq{Op: "list", Path: "."}}, &home)
 	exists := map[string]bool{}
@@ -432,7 +432,7 @@ func (s *Server) apiTransferImport(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		_ = s.store.Audit(ctx, by, "local", "transfer.import", "customer:"+c.Username, importSummary(name, c.Username, rep))
+		_ = s.store.Audit(ctx, by, "local", "transfer.import", "customer:"+c.Username, importSummary(name, c.Username, rep)+s.finishImport(ctx, by, name, rep))
 		return nil
 	})
 	if err != nil {

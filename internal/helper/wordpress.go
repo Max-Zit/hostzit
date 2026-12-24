@@ -158,23 +158,65 @@ func (h *Helper) wpRestore(ctx context.Context, a snapArgs) (any, error) {
 	home := hosting.HomeDir(a.Account)
 	file := home + "/backups/" + a.Name + ".tar.gz"
 	rel := strings.TrimPrefix(dir, home+"/")
-	// the old folder goes aside first, so a failed restore can be undone by hand
-	aside := rel + ".before-" + a.Name
-	_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-rf", home+"/"+aside)
-	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mv", home+"/"+rel, home+"/"+aside); err != nil {
-		return nil, userErr("could not move the site aside: " + tail(string(out), 300))
+	// the same lock as site.copy: both swap folders below sites/
+	defer lockCopy(a.Account)()
+	h.cleanStaleCopies(ctx, a.Account)
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
 	}
-	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/tar", "-xzf", file, "-C", home, "--no-same-owner", "--no-same-permissions", rel, "backups/"+a.Name+".sql"); err != nil {
-		_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/mv", home+"/"+aside, home+"/"+rel)
+	suffix := hex.EncodeToString(rnd[:])
+	live := home + "/" + rel
+	// the snapshot is unpacked beside the site first (<folder>.hz-new-…,
+	// which cleanStaleCopies removes when a crash leaves it), and swapped
+	// in only when it is complete: a full disk leaves the site as it was
+	unpack := live + ".hz-new-" + suffix
+	// the old folder goes aside under a name of its own (never one that
+	// exists: an earlier restore's old folder is kept, not removed)
+	aside := rel + ".before-" + a.Name + "-" + suffix
+	// clean-up and the way back run even when the op's time is up, with a
+	// time of their own (as in siteCopy)
+	cleanup := func(argv ...string) error {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyCleanupTimeout)
+		defer cancel()
+		_, err := h.inCage(cctx, a.Account, nil, argv...)
+		return err
+	}
+	drop := func() { _ = cleanup("/usr/bin/rm", "-rf", "--", unpack) }
+	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mkdir", "--", unpack); err != nil {
 		return nil, userErr("could not unpack the snapshot: " + tail(string(out)+" "+err.Error(), 300))
 	}
-	dump := home + "/backups/" + a.Name + ".sql"
-	out, err := h.inCage(ctx, a.Account, nil, "/usr/local/bin/wp", "--path="+dir, "--no-color", "db", "import", dump)
-	_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-f", dump)
-	if err != nil {
-		return nil, userErr("the files are back but the database import failed: " + tail(string(out)+" "+err.Error(), 300))
+	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/tar", "-xzf", file, "-C", unpack, "--no-same-owner", "--no-same-permissions", rel, "backups/"+a.Name+".sql"); err != nil {
+		drop()
+		return nil, userErr("could not unpack the snapshot (is the account's disk space full?); nothing was changed: " + tail(string(out)+" "+err.Error(), 300))
 	}
-	_, _ = h.inCage(ctx, a.Account, nil, "/usr/bin/rm", "-rf", home+"/"+aside)
+	hadLive := h.Sys.Exists(live)
+	if hadLive {
+		if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "-T", "--", live, home+"/"+aside); err != nil {
+			drop()
+			return nil, userErr("could not move the site aside; nothing was changed: " + tail(string(out)+" "+err.Error(), 300))
+		}
+	}
+	if out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mv", "-T", "--", unpack+"/"+rel, live); err != nil {
+		msg := "could not put the snapshot in place; nothing was changed: "
+		if hadLive && cleanup("/usr/bin/mv", "-T", "--", home+"/"+aside, live) != nil {
+			msg = "could not put the snapshot in place, and the site could not be moved back: it is in ~/" + aside + ": "
+		}
+		drop()
+		return nil, userErr(msg + tail(string(out)+" "+err.Error(), 300))
+	}
+	out, err := h.inCage(ctx, a.Account, nil, "/usr/local/bin/wp", "--path="+dir, "--no-color", "db", "import", unpack+"/backups/"+a.Name+".sql")
+	drop()
+	if err != nil {
+		msg := "the files are back but the database import failed: "
+		if hadLive {
+			msg = "the files are back but the database import failed (the files before the restore are in ~/" + aside + "): "
+		}
+		return nil, userErr(msg + tail(string(out)+" "+err.Error(), 300))
+	}
+	if hadLive {
+		_ = cleanup("/usr/bin/rm", "-rf", "--", home+"/"+aside)
+	}
 	return nil, nil
 }
 

@@ -39,7 +39,7 @@ func TestS3Multipart(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	st, _, err := RemoteDest{Type: "s3", Endpoint: srv.URL, Bucket: "b", AccessKey: "AK", SecretKey: "SK"}.open(context.Background())
+	st, _, err := RemoteDest{Type: "s3", Endpoint: srv.URL, Bucket: "b", AccessKey: "AK", SecretKey: "SK"}.open(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

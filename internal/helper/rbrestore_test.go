@@ -18,7 +18,7 @@ func restoreTest(t *testing.T) (*Helper, *fakeRun) {
 	}
 	_ = os.WriteFile(filepath.Join(root, "usr/bin/restic"), []byte("x"), 0o755)
 	fr.out = map[string]string{
-		"snapshots --json": `[{"id":"abcdef0123456789","time":"2026-12-01T00:00:00Z"}]`,
+		"snapshots --json": `[{"id":"abcdef0123456789","time":"2026-12-01T00:00:00Z","tags":["hz","acct:shop"]}]`,
 		"ls --json":        `{"path":"/home/shop/sites/a/wp-config.php","type":"file"}`,
 		"dump abcdef0123456789 /var/lib/hostzit/backup-stage/shop/db/shop_wp.sql": "CREATE TABLE t (a int);\n",
 	}
