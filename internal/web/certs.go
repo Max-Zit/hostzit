@@ -87,6 +87,16 @@ func (s *Server) certRound(ctx context.Context) {
 		}
 		if err := s.issueCert(ctx, hs, x); err != nil {
 			s.log.Warn("certificate not issued", "site", x.Domain, "err", err)
+			if errors.Is(err, errCertBudget) {
+				// only the account's hourly or daily budget said no: nothing
+				// was asked of the CA, so the site stays due (pending, or the
+				// valid certificate untouched) and the next round tries again
+				// instead of marking it failed for six hours
+				if !hasValidCert(x, s.now()) && x.CertStatus != "pending" {
+					_ = s.store.SetCert(ctx, x.ID, "pending", err.Error(), nil, nil)
+				}
+				continue
+			}
 			if hasValidCert(x, s.now()) {
 				// keep serving the valid certificate (a renewal before expiry,
 				// or one moved from cPanel): "failed" would switch HTTPS off
@@ -120,8 +130,12 @@ func (s *Server) reachableNames(ctx context.Context, hs HostingSettings, x *stor
 		// a name of the valid certificate whose lookup failed for the
 		// moment (a timeout, a server failure, not "no such name"): the
 		// renewal waits for the next round instead of dropping the name
-		// (a DNS hiccup took www out of renewed certificates)
-		if err != nil && dnsTemporary(err) && hasValidCert(x, s.now()) && slices.Contains(x.CertNames, n) {
+		// (a DNS hiccup took www out of renewed certificates). Only while
+		// the certificate has more than renewalPostpone left: a lookup
+		// that keeps failing must not let the whole certificate run out,
+		// so then the name is left out as before.
+		if err != nil && dnsTemporary(err) && x.CertStatus == "ok" && x.CertNotAfter != nil &&
+			x.CertNotAfter.After(s.now().Add(renewalPostpone)) && slices.Contains(x.CertNames, n) {
 			return nil, nil, fmt.Errorf("the DNS lookup of %s failed for the moment (%v); the renewal waits for the next try", n, err)
 		}
 		if err == nil && pointsHere(addrs, hs) {
@@ -135,6 +149,11 @@ func (s *Server) reachableNames(ctx context.Context, hs HostingSettings, x *stor
 	}
 	return ok, missing, nil
 }
+
+// renewalPostpone: a renewal is postponed for a name whose DNS lookup
+// fails for the moment only while the certificate is valid longer than
+// this (reachableNames).
+const renewalPostpone = 14 * 24 * time.Hour
 
 // pointsHere: the addresses of a name include this server's, or they are
 // only loopback addresses. The system resolver reads /etc/hosts first, and
@@ -362,6 +381,9 @@ const (
 	certOrdersPerDay  = 30
 )
 
+// errCertBudget: certBudget said no (the CA was not asked).
+var errCertBudget = errors.New("certificate order budget used up")
+
 // certBudget reports whether the customer may order a certificate now and
 // counts the order if so. The caller holds acmeMu.
 func (s *Server) certBudget(customerID int64) error {
@@ -378,7 +400,7 @@ func (s *Server) certBudget(customerID int64) error {
 	}
 	if hour >= certOrdersPerHour || len(list) >= certOrdersPerDay {
 		s.certOrders[customerID] = list
-		return fmt.Errorf("the account ordered %d certificates in the last hour and %d in the last day (at most %d and %d); the next try comes later", hour, len(list), certOrdersPerHour, certOrdersPerDay)
+		return fmt.Errorf("%w: the account ordered %d certificates in the last hour and %d in the last day (at most %d and %d); the next try comes later", errCertBudget, hour, len(list), certOrdersPerHour, certOrdersPerDay)
 	}
 	s.certOrders[customerID] = append(list, now)
 	return nil
