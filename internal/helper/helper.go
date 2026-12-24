@@ -237,11 +237,29 @@ const ScanTimeout = 6 * time.Hour
 // longer than the usual 30 minutes: on h1 a 6.4 GB WordPress account
 // (79,000 files, scanned at the lowest priority) was killed after 30
 // minutes with "nice: signal: killed".
+//
+// Backups, restores, moves and imports of whole accounts get LongOpTimeout
+// as well: a restore point of a large account, the upload of a move or
+// the load of a big database dump take hours, and the 30 minutes used to
+// kill them half-way (the names are those of the helper operations and of
+// the panel's jobs: backup.point, backup.restore, import.hostzit …).
 func OpTimeout(op string) time.Duration {
 	if op == "malware.scan" {
 		return ScanTimeout + 5*time.Minute
 	}
+	if longOps[op] || strings.HasPrefix(op, "backup.") || strings.HasPrefix(op, "transfer.") {
+		return LongOpTimeout
+	}
 	return 30 * time.Minute
+}
+
+// LongOpTimeout is the time limit of the long account operations (OpTimeout).
+const LongOpTimeout = 6 * time.Hour
+
+// longOps are the long operations and jobs not named backup.* or transfer.*.
+var longOps = map[string]bool{
+	"rbackup.run": true, "rbackup.forget": true, "rbackup.restore.files": true, "rbackup.restore.db": true, "rbackup.drop": true,
+	"db.import": true, "import.stage": true, "import.mail": true, "import.hostzit": true, "import.cpanel": true,
 }
 
 // ServeConn answers one connection (in-process use in development and tests).

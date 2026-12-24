@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -222,6 +223,63 @@ type rbRunArgs struct {
 	Account  string     `json:"account"`
 	DBs      []string   `json:"dbs"`
 	Manifest string     `json:"manifest"`
+	rbOwner
+}
+
+// rbOwner names the customer an account belongs to now. An account name
+// can be used again after its customer was deleted: restore points carry
+// the customer's UUID as a tag (cust:<uuid>), and only that customer's
+// ones are shown and restored. Restore points of older versions have no
+// such tag: they belong to the customer only when they were made after
+// the customer was created (Since). Empty Customer = no filter (a panel of
+// an older version).
+type rbOwner struct {
+	Customer string    `json:"customer,omitempty"`
+	Since    time.Time `json:"since,omitempty"`
+}
+
+var custUUIDRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func (o rbOwner) check() error {
+	if o.Customer != "" && !custUUIDRE.MatchString(o.Customer) {
+		return userErr("invalid customer")
+	}
+	return nil
+}
+
+// owns reports whether a restore point with these tags, made at t, belongs
+// to the customer.
+func (o rbOwner) owns(tags []string, t time.Time) bool {
+	if o.Customer == "" {
+		return true
+	}
+	for _, tg := range tags {
+		if c, ok := strings.CutPrefix(tg, "cust:"); ok {
+			return c == o.Customer
+		}
+	}
+	return !o.Since.IsZero() && !t.Before(o.Since)
+}
+
+// rbackupLocks: one restore point per account at a time. The database
+// dumps and the manifest go to a fixed folder per account (stageDir: the
+// path is part of every restore point, restores read the dumps there): a
+// second run (the nightly round and "restore point now") would empty it
+// under the first.
+var rbackupLocks sync.Map // account → chan struct{} (capacity 1)
+
+func lockRBackup(ctx context.Context, account string) (func(), error) {
+	v, _ := rbackupLocks.LoadOrStore(account, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	wait := time.NewTimer(backupLockWait)
+	defer wait.Stop()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+	return nil, userErr("a restore point of this account is being made; try again when it is done")
 }
 
 // stageDir holds the database dumps and the manifest of an account while
@@ -236,6 +294,14 @@ func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
 	if len(a.Manifest) > 4<<20 {
 		return nil, userErr("manifest too large")
 	}
+	if err := a.rbOwner.check(); err != nil {
+		return nil, err
+	}
+	unlock, err := lockRBackup(ctx, a.Account)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	// "restore point now" can come before the first nightly round or test:
 	// restic, its password and the repository must exist first
 	if _, err := h.rbackupInit(ctx, rbDestArgs{Dest: a.Dest}); err != nil {
@@ -267,6 +333,9 @@ func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
 	}
 	home := hosting.HomeDir(a.Account)
 	args := []string{"backup", "--json", "--host", resticHost, "--tag", "hz", "--tag", "acct:" + a.Account}
+	if a.Customer != "" {
+		args = append(args, "--tag", "cust:"+a.Customer)
+	}
 	for _, ex := range []string{"backups", ".hz-import", ".hz-keep", ".wp-cli/cache", ".cache", ".quarantine"} {
 		args = append(args, "--exclude", home+"/"+ex)
 	}
@@ -275,11 +344,17 @@ func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// the lowest priority: websites stay fast while the backup runs
-	out, err := h.Sys.Run(ctx, nil, "nice", append([]string{"-n", "19", "ionice", "-c", "3", "env"}, argv...)...)
+	// the lowest priority: websites stay fast while the backup runs.
+	// restic runs as root but reads the home in a mount namespace of its
+	// own, where the home is a read-only bind mount with nosymfollow over
+	// itself (roHomeArgv): the customer cannot swap a folder for a link to
+	// /etc or HostZit's keys while restic walks the home.
+	run := append(append([]string{"-n", "19", "ionice", "-c", "3"}, h.roHomeArgv(home)...), "env")
+	run = append(run, argv...)
+	out, err := h.Sys.Run(ctx, nil, "nice", run...)
 	if err != nil && isLocked(string(out)+err.Error()) {
 		h.resticUnlock(ctx, a.Dest)
-		out, err = h.Sys.Run(ctx, nil, "nice", append([]string{"-n", "19", "ionice", "-c", "3", "env"}, argv...)...)
+		out, err = h.Sys.Run(ctx, nil, "nice", run...)
 	}
 	if err != nil {
 		return nil, userErr("backup failed: " + tail(string(out)+" "+err.Error(), 400))
@@ -299,7 +374,126 @@ func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
 			_ = json.Unmarshal(sc.Bytes(), &sum)
 		}
 	}
+	h.rbAdopt(ctx, a.Dest, a.Account, a.rbOwner)
 	return map[string]any{"snapshot": sum.SnapshotID, "added": sum.DataAdded, "total": sum.TotalBytes, "seconds": sum.Duration}, nil
+}
+
+// resticSnap is a snapshot as restic snapshots --json lists it.
+type resticSnap struct {
+	ID      string    `json:"id"`
+	Time    time.Time `json:"time"`
+	Tags    []string  `json:"tags"`
+	Summary struct {
+		TotalBytes int64 `json:"total_bytes_processed"`
+	} `json:"summary"`
+}
+
+// accountTags is the tag list of an account's restore points. It goes as
+// ONE --tag value: restic matches a snapshot that has all tags of one
+// list, but any of several --tag options, so "--tag hz --tag acct:NAME"
+// matches every account's restore points.
+func accountTags(account string) string { return "hz,acct:" + account }
+
+// rbSnapshots lists the restore points of an account (of every customer
+// that had this account name).
+func (h *Helper) rbSnapshots(ctx context.Context, d RemoteDest, account string) ([]resticSnap, error) {
+	out, err := h.restic(ctx, d, "snapshots", "--json", "--host", resticHost, "--tag", accountTags(account))
+	if err != nil {
+		return nil, userErr("the restore points could not be read: " + tail(string(out)+" "+err.Error(), 300))
+	}
+	var snaps []resticSnap
+	if err := json.Unmarshal(out, &snaps); err != nil {
+		return nil, fmt.Errorf("restic snapshots: %w", err)
+	}
+	// restic already filtered; checked again, so a wrong filter can never
+	// hand out or remove another account's restore points
+	return slices.DeleteFunc(snaps, func(s resticSnap) bool {
+		return !snapIDRE.MatchString(s.ID) || !slices.Contains(s.Tags, "hz") || !slices.Contains(s.Tags, "acct:"+account)
+	}), nil
+}
+
+// rbAdopt tags the account's older restore points without a customer tag
+// (made before HostZit 0.15) with the customer's UUID when they were made
+// after the customer was created: from then on they are grouped with the
+// new ones for the retention (forget --group-by host,tags), else they
+// would be kept as a group of their own for ever. Restore points made
+// before the customer existed belonged to an earlier customer of the same
+// name and stay untouched (and hidden). A failure only costs a later try.
+func (h *Helper) rbAdopt(ctx context.Context, d RemoteDest, account string, o rbOwner) {
+	if o.Customer == "" || o.Since.IsZero() {
+		return
+	}
+	snaps, err := h.rbSnapshots(ctx, d, account)
+	if err != nil {
+		return
+	}
+	var ids []string
+	for _, s := range snaps {
+		if !hasCustTag(s.Tags) && !s.Time.Before(o.Since) {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if out, err := h.restic(ctx, d, append([]string{"tag", "--add", "cust:" + o.Customer}, ids...)...); err != nil {
+		h.logf("restore points of %s: tagging %d older ones failed: %s", account, len(ids), tail(string(out)+" "+err.Error(), 200))
+	}
+}
+
+func hasCustTag(tags []string) bool {
+	for _, t := range tags {
+		if strings.HasPrefix(t, "cust:") {
+			return true
+		}
+	}
+	return false
+}
+
+// rbackupDrop removes the restore points of a deleted customer (Customer:
+// its UUID): a new customer with the same account name must never see
+// them, and they would use the storage for ever. Restore points without a
+// customer tag (older versions) go too: they belonged to this customer or
+// to an earlier one of the same name. Those of another customer (a new
+// one with the same name, made while this ran) stay. The ids are named
+// one by one, so nothing but this account's restore points can go.
+func (h *Helper) rbackupDrop(ctx context.Context, a rbAccountArgs) (any, error) {
+	if err := hosting.ValidAccount(a.Account); err != nil {
+		return nil, userErr(err.Error())
+	}
+	if a.Customer == "" {
+		return nil, userErr("name the customer whose restore points go")
+	}
+	if err := a.rbOwner.check(); err != nil {
+		return nil, err
+	}
+	if !h.Sys.Exists("/usr/bin/restic") {
+		return map[string]int{"removed": 0}, nil
+	}
+	snaps, err := h.rbSnapshots(ctx, a.Dest, a.Account)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(snaps))
+	for _, s := range snaps {
+		if !hasCustTag(s.Tags) || slices.Contains(s.Tags, "cust:"+a.Customer) {
+			ids = append(ids, s.ID)
+		}
+	}
+	removed := 0
+	for len(ids) > 0 {
+		n := min(len(ids), 100)
+		args := append([]string{"forget"}, ids[:n]...)
+		if len(ids) == n {
+			args = append(args, "--prune") // once, at the end: frees the space
+		}
+		if out, err := h.restic(ctx, a.Dest, args...); err != nil {
+			return nil, userErr("the restore points of " + a.Account + " could not be removed: " + tail(string(out)+" "+err.Error(), 300))
+		}
+		removed += n
+		ids = ids[n:]
+	}
+	return map[string]int{"removed": removed}, nil
 }
 
 type rbForgetArgs struct {
@@ -321,7 +515,9 @@ func (h *Helper) rbackupForget(ctx context.Context, a rbForgetArgs) (any, error)
 		if err := hosting.ValidAccount(a.Account); err != nil {
 			return nil, userErr(err.Error())
 		}
-		args = append(args, "--tag", "acct:"+a.Account)
+		// in place of "--tag hz": one list, so both tags must match
+		// (accountTags); a second --tag would widen the match instead
+		args[2] = accountTags(a.Account)
 	}
 	if out, err := h.restic(ctx, a.Dest, args...); err != nil {
 		return nil, userErr("cleaning up old restore points failed: " + tail(string(out)+" "+err.Error(), 400))
@@ -339,32 +535,28 @@ type RestorePoint struct {
 type rbAccountArgs struct {
 	Dest    RemoteDest `json:"dest"`
 	Account string     `json:"account"`
+	rbOwner
 }
 
-func (h *Helper) rbPoints(ctx context.Context, d RemoteDest, account string) ([]RestorePoint, error) {
+func (h *Helper) rbPoints(ctx context.Context, d RemoteDest, account string, o rbOwner) ([]RestorePoint, error) {
 	if err := hosting.ValidAccount(account); err != nil {
 		return nil, userErr(err.Error())
+	}
+	if err := o.check(); err != nil {
+		return nil, err
 	}
 	if !h.Sys.Exists("/usr/bin/restic") {
 		return nil, nil // no backup made on this server yet
 	}
-	out, err := h.restic(ctx, d, "snapshots", "--json", "--host", resticHost, "--tag", "acct:"+account)
+	snaps, err := h.rbSnapshots(ctx, d, account)
 	if err != nil {
-		return nil, userErr("the restore points could not be read: " + tail(string(out)+" "+err.Error(), 300))
-	}
-	var snaps []struct {
-		ShortID string    `json:"short_id"`
-		ID      string    `json:"id"`
-		Time    time.Time `json:"time"`
-		Summary struct {
-			TotalBytes int64 `json:"total_bytes_processed"`
-		} `json:"summary"`
-	}
-	if err := json.Unmarshal(out, &snaps); err != nil {
-		return nil, fmt.Errorf("restic snapshots: %w", err)
+		return nil, err
 	}
 	res := make([]RestorePoint, 0, len(snaps))
 	for _, s := range snaps {
+		if !o.owns(s.Tags, s.Time) {
+			continue // an earlier customer's with the same account name
+		}
 		res = append(res, RestorePoint{ID: s.ID, Time: s.Time, Bytes: s.Summary.TotalBytes})
 	}
 	sort.Slice(res, func(i, j int) bool { return res[i].Time.After(res[j].Time) })
@@ -372,7 +564,7 @@ func (h *Helper) rbPoints(ctx context.Context, d RemoteDest, account string) ([]
 }
 
 func (h *Helper) rbackupPoints(ctx context.Context, a rbAccountArgs) (any, error) {
-	return h.rbPoints(ctx, a.Dest, a.Account)
+	return h.rbPoints(ctx, a.Dest, a.Account, a.rbOwner)
 }
 
 type rbPointArgs struct {
@@ -380,6 +572,7 @@ type rbPointArgs struct {
 	Account  string     `json:"account"`
 	Snapshot string     `json:"snapshot"`
 	Path     string     `json:"path,omitempty"` // below the home ("" = the home)
+	rbOwner
 }
 
 // check makes sure the restore point belongs to the account.
@@ -387,7 +580,7 @@ func (h *Helper) rbCheck(ctx context.Context, a rbPointArgs) error {
 	if !snapIDRE.MatchString(a.Snapshot) {
 		return userErr("invalid restore point")
 	}
-	pts, err := h.rbPoints(ctx, a.Dest, a.Account)
+	pts, err := h.rbPoints(ctx, a.Dest, a.Account, a.rbOwner)
 	if err != nil {
 		return err
 	}
@@ -827,6 +1020,7 @@ func init() {
 		h.ops["rbackup.key"] = op{handle(h.rbackupKey), false}
 		h.ops["rbackup.run"] = op{handle(h.rbackupRun), false}
 		h.ops["rbackup.forget"] = op{handle(h.rbackupForget), false}
+		h.ops["rbackup.drop"] = op{handle(h.rbackupDrop), false}
 		h.ops["rbackup.points"] = op{handle(h.rbackupPoints), false}
 		h.ops["rbackup.ls"] = op{handle(h.rbackupLs), false}
 		h.ops["rbackup.dbs"] = op{handle(h.rbackupDBs), false}
