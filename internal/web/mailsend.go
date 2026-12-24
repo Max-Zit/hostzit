@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"slices"
@@ -184,7 +185,11 @@ func (s *Server) syncMailAccount(ctx context.Context, by string, c *store.Custom
 			continue
 		}
 		k := store.DKIMKey{Domain: d, CustomerID: c.ID, Selector: helper.DKIMSelector, PrivateKey: priv, Record: rec}
-		if err := s.store.SaveDKIMKey(ctx, k); err != nil {
+		err = s.store.SaveDKIMKey(ctx, k)
+		if errors.Is(err, store.ErrDKIMOtherCustomer) && s.releaseStaleDKIM(ctx, d) {
+			err = s.store.SaveDKIMKey(ctx, k)
+		}
+		if err != nil {
 			s.log.Warn("DKIM key", "domain", d, "err", err)
 			continue
 		}
@@ -526,4 +531,25 @@ func (s *Server) syncRelaySPF(ctx context.Context, by string, z *store.Zone, mec
 		}
 		return
 	}
+}
+
+// releaseStaleDKIM frees the DKIM key of a domain whose owner (another
+// customer) no longer uses it, and reports whether it did. A key the owner
+// still signs with never moves: on a shared server one customer adding a
+// name next to another's (www.example.com beside example.com) must not
+// take that customer's signing key.
+func (s *Server) releaseStaleDKIM(ctx context.Context, domain string) bool {
+	owner, err := s.store.DKIMKeyOwner(ctx, domain)
+	if err != nil {
+		return errors.Is(err, store.ErrNotFound)
+	}
+	oc, err := s.store.CustomerByID(ctx, owner)
+	if err == nil {
+		if domains, _ := s.mailDomains(ctx, oc); slices.Contains(domains, domain) {
+			return false
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	return s.store.ReleaseDKIMKey(ctx, domain, owner) == nil
 }

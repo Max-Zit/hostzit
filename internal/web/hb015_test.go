@@ -621,3 +621,59 @@ func TestCertOrderBudget(t *testing.T) {
 		t.Fatalf("next day: %v", err)
 	}
 }
+
+// R-a: a DKIM key row never moves to another customer while its owner
+// uses the domain; a www name next to another customer's website is
+// refused even with the ownership check off.
+func TestDKIMKeyStaysWithItsCustomer(t *testing.T) {
+	e, a, c, _ := logicEnv(t)
+	ctx := context.Background()
+	a.ok("/customers/new", url.Values{"username": {"rival"}, "package": {"1"}, "password": {"rival password 123"}})
+	b, err := e.st.CustomerByRef(ctx, "rival")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites, _ := e.st.Sites(ctx, c.ID)
+	x := sites[0]
+	x.WWW = false
+	if err := e.st.SaveSite(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	sec := e.srv.security(ctx)
+	sec.DomainCheck = false
+	if err := e.st.SetSetting(ctx, settingSecurity, sec); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.nameTaken(ctx, b.ID, "www."+x.Domain); err == nil {
+		t.Fatal("www name next to another customer's website accepted")
+	}
+	if err := e.srv.nameTaken(ctx, c.ID, "www."+x.Domain); err != nil {
+		t.Fatalf("the owner's own www name refused: %v", err)
+	}
+	// the key row of shop's domain
+	e.srv.syncMailAccount(ctx, "test", c)
+	owner, err := e.st.DKIMKeyOwner(ctx, x.Domain)
+	if err != nil || owner != c.ID {
+		t.Fatalf("owner %d %v", owner, err)
+	}
+	k := store.DKIMKey{Domain: x.Domain, CustomerID: b.ID, Selector: "hz", PrivateKey: "x", Record: "v=DKIM1"}
+	if err := e.st.SaveDKIMKey(ctx, k); !errors.Is(err, store.ErrDKIMOtherCustomer) {
+		t.Fatalf("save over another customer's key: %v", err)
+	}
+	if e.srv.releaseStaleDKIM(ctx, x.Domain) {
+		t.Fatal("a key in use was released")
+	}
+	if owner, _ := e.st.DKIMKeyOwner(ctx, x.Domain); owner != c.ID {
+		t.Fatal("the key moved")
+	}
+	// once shop no longer uses the domain, its stale key may go
+	if err := e.st.DeleteSite(ctx, x.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !e.srv.releaseStaleDKIM(ctx, x.Domain) {
+		t.Fatal("a stale key was kept")
+	}
+	if err := e.st.SaveDKIMKey(ctx, k); err != nil {
+		t.Fatal(err)
+	}
+}

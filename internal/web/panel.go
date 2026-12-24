@@ -200,6 +200,16 @@ func (s *Server) nameTaken(ctx context.Context, customerID int64, dom string) er
 		// does not block the zone owner's own names)
 		return nil
 	}
+	// the www name of another account's website (or its bare name next
+	// to another account's www name, caught below): it would share that
+	// website's mail domain and DKIM key, also with the ownership check off
+	if rest, ok := strings.CutPrefix(dom, "www."); ok {
+		if taken, err := s.store.OtherSiteHasName(ctx, customerID, rest); err != nil {
+			return err
+		} else if taken {
+			return errors.New("this domain belongs to another account on this server")
+		}
+	}
 	// A website of another account at or below the name: its A record
 	// points here, so the ownership check would pass for anyone, and a zone
 	// over it would take that account's names.

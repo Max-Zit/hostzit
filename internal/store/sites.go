@@ -790,3 +790,14 @@ func (s *Store) ReplaceRecords(ctx context.Context, z *Zone, recs []hosting.Reco
 	}
 	return tx.Commit(ctx)
 }
+
+// OtherSiteHasName reports whether a website of another customer uses
+// exactly this host name.
+func (s *Store) OtherSiteHasName(ctx context.Context, customerID int64, name string) (bool, error) {
+	var one int
+	err := s.db.QueryRow(ctx, `SELECT 1 FROM site_names n JOIN sites s ON s.id=n.site_id WHERE s.customer_id<>$2 AND n.name=$1 LIMIT 1`, name, customerID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
