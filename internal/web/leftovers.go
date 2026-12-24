@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/max-zit/hostzit/internal/helper"
@@ -152,9 +153,114 @@ func (s *Server) dropRestorePoints(by string, c *store.Customer) {
 	}
 	name, uuid := c.Username, c.UUID
 	if _, err := s.runJob("backup.drop", nil, name, func(ctx context.Context) error {
-		return s.call(ctx, by, "rbackup.drop", map[string]any{"dest": d, "account": name, "customer": uuid}, nil)
+		err := s.call(ctx, by, "rbackup.drop", map[string]any{"dest": d, "account": name, "customer": uuid}, nil)
+		if err != nil {
+			// the hourly clean-up tries again until it works
+			s.queueDrop(context.WithoutCancel(ctx), queuedDrop{Account: name, Customer: uuid, Tries: 1, Error: storeErr(err)})
+		}
+		return err
 	}); err != nil {
+		s.queueDrop(ctx, queuedDrop{Account: name, Customer: uuid, Error: storeErr(err)})
 		s.log.Warn("restore points of a deleted customer not removed", "account", name, "err", err)
+	}
+}
+
+// settingDropQueue: restore points of deleted customers whose removal
+// failed ([]queuedDrop); tried again every hour until it works.
+const settingDropQueue = "rbackup.drop_queue"
+
+// dropQueueMax: entries kept at most (the oldest go first).
+const dropQueueMax = 500
+
+type queuedDrop struct {
+	Account  string `json:"account"`
+	Customer string `json:"customer"` // the deleted customer's UUID
+	Tries    int    `json:"tries"`
+	Error    string `json:"error,omitempty"`
+}
+
+// dropQueueMu guards the drop queue; dropsRunning keeps two hourly rounds
+// from removing the same restore points at once (a prune takes long).
+var (
+	dropQueueMu  sync.Mutex
+	dropsRunning atomic.Bool
+)
+
+// queueDrop remembers restore points of a deleted customer that could not
+// be removed.
+func (s *Server) queueDrop(ctx context.Context, d queuedDrop) {
+	dropQueueMu.Lock()
+	defer dropQueueMu.Unlock()
+	var q []queuedDrop
+	_ = s.store.GetSetting(ctx, settingDropQueue, &q)
+	if slices.ContainsFunc(q, func(x queuedDrop) bool { return x.Customer == d.Customer }) {
+		return
+	}
+	q = append(q, d)
+	if len(q) > dropQueueMax {
+		q = q[len(q)-dropQueueMax:]
+	}
+	if err := s.store.SetSetting(ctx, settingDropQueue, q); err != nil {
+		s.log.Warn("restore points to remove not remembered", "account", d.Account, "err", err)
+	}
+}
+
+// retryDrops removes the remembered restore points of deleted customers.
+// Without a backup destination (backups switched off) they wait.
+func (s *Server) retryDrops(ctx context.Context) {
+	if !dropsRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer dropsRunning.Store(false)
+	dropQueueMu.Lock()
+	var q []queuedDrop
+	_ = s.store.GetSetting(ctx, settingDropQueue, &q)
+	dropQueueMu.Unlock()
+	if len(q) == 0 {
+		return
+	}
+	rb := s.remoteBackup(ctx)
+	if rb.Dest.Type == "" {
+		return
+	}
+	dest, err := s.openDest(rb)
+	if err != nil {
+		return
+	}
+	done := map[string]bool{}
+	failed := map[string]string{}
+	for _, d := range q {
+		if ctx.Err() != nil {
+			break
+		}
+		cctx, cancel := context.WithTimeout(ctx, helper.OpTimeout("rbackup.drop"))
+		err := s.call(cctx, "system", "rbackup.drop", map[string]any{"dest": dest, "account": d.Account, "customer": d.Customer}, nil)
+		cancel()
+		if err != nil {
+			failed[d.Customer] = storeErr(err)
+			continue
+		}
+		done[d.Customer] = true
+		_ = s.store.Audit(ctx, "system", "local", "backup.drop", "customer:"+d.Account, "restore points of the deleted customer removed (it failed at the delete)")
+	}
+	// written back under the lock: entries queued meanwhile stay
+	dropQueueMu.Lock()
+	defer dropQueueMu.Unlock()
+	var now []queuedDrop
+	_ = s.store.GetSetting(ctx, settingDropQueue, &now)
+	keep := now[:0]
+	for _, d := range now {
+		if done[d.Customer] {
+			continue
+		}
+		if e, ok := failed[d.Customer]; ok {
+			d.Tries++
+			d.Error = e
+		}
+		keep = append(keep, d)
+	}
+	if err := s.store.SetSetting(context.WithoutCancel(ctx), settingDropQueue, keep); err != nil {
+		s.log.Warn("restore points to remove not saved", "err", err)
 	}
 }
 
@@ -180,6 +286,7 @@ func (s *Server) finishImport(ctx context.Context, by, file string, rep *ImportR
 func (s *Server) leftoverRound(ctx context.Context) {
 	s.retryZoneDeletes(ctx)
 	s.checkOrphanZones(ctx)
+	s.retryDrops(ctx)
 	// archives in the import folder are kept for helper.ImportKeepDays
 	_ = s.call(ctx, "system", "import.prune", map[string]int{"days": helper.ImportKeepDays}, nil)
 }

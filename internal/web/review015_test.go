@@ -311,3 +311,50 @@ func TestImportedHashCapAndReservedSlot(t *testing.T) {
 		t.Fatalf("the server itself did not get the reserved slot: %v", err)
 	}
 }
+
+// Restore points of a deleted customer whose removal failed are removed by
+// the hourly clean-up once it works.
+func TestDropRetried(t *testing.T) {
+	e, a, hook := leftoverEnv(t)
+	ctx := context.Background()
+	if err := e.st.SetSetting(ctx, settingRemoteBackup, RemoteBackup{Enabled: true, Dest: helper.RemoteDest{Type: "local", Path: "/var/backups/hostzit"}}); err != nil {
+		t.Fatal(err)
+	}
+	a.ok("/customers/new", url.Values{"username": {"dropme"}, "package": {"1"}, "password": {"drop me 1234567"}})
+	c := e.customer("dropme")
+	fail := true
+	hook.set(func(op string) (any, error, bool) {
+		if op == "rbackup.drop" && fail {
+			return nil, &helper.UserError{Msg: "repository locked"}, true
+		}
+		if strings.HasPrefix(op, "rbackup.") {
+			return nil, nil, true
+		}
+		return nil, nil, false
+	})
+	if err := e.srv.deleteAccount(ctx, "test", c); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.Wait()
+	var q []queuedDrop
+	_ = e.st.GetSetting(ctx, settingDropQueue, &q)
+	if len(q) != 1 || q[0].Customer != c.UUID || !strings.Contains(q[0].Error, "locked") {
+		t.Fatalf("queue %+v", q)
+	}
+	// still failing: kept, tries counted
+	e.srv.retryDrops(ctx)
+	_ = e.st.GetSetting(ctx, settingDropQueue, &q)
+	if len(q) != 1 || q[0].Tries != 2 {
+		t.Fatalf("after a failed retry %+v", q)
+	}
+	fail = false
+	e.srv.leftoverRound(ctx)
+	q = nil
+	_ = e.st.GetSetting(ctx, settingDropQueue, &q)
+	if len(q) != 0 {
+		t.Fatalf("not removed: %+v", q)
+	}
+	if n := len(hook.called("rbackup.drop ")); n != 3 {
+		t.Fatalf("%d drops", n)
+	}
+}
