@@ -185,7 +185,7 @@ func (s *Server) notify(ctx context.Context, key string, c *store.Customer, subj
 
 // checkNotices looks for things to tell (called after usage samples).
 func (s *Server) checkNotices(ctx context.Context) {
-	list, err := s.store.Customers(ctx, store.CustomerFilter{Status: store.StatusActive})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{Status: store.StatusActive})
 	if err != nil {
 		return
 	}

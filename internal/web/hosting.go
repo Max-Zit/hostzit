@@ -742,7 +742,7 @@ type helperUsage struct {
 }
 
 func (s *Server) collectUsage(ctx context.Context) {
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return
 	}

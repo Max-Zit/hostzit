@@ -105,7 +105,13 @@ type customersData struct {
 	List   []*store.Customer
 	Q      string
 	Status string
+	// After: the page starts after this customer id; Next: the id the
+	// next page starts after (0 = this is the last page)
+	After, Next int64
 }
+
+// customersPage: customers per page of the list.
+const customersPage = 500
 
 func (s *Server) handleCustomers(w http.ResponseWriter, r *http.Request) {
 	d := &customersData{Q: strings.TrimSpace(r.FormValue("q")), Status: r.FormValue("status")}
@@ -113,9 +119,14 @@ func (s *Server) handleCustomers(w http.ResponseWriter, r *http.Request) {
 		d.Q = d.Q[:100]
 	}
 	var err error
-	if d.List, err = s.store.Customers(r.Context(), store.CustomerFilter{Query: d.Q, Status: d.Status}); err != nil {
+	d.After, _ = strconv.ParseInt(r.FormValue("after"), 10, 64)
+	if d.List, err = s.store.Customers(r.Context(), store.CustomerFilter{Query: d.Q, Status: d.Status, AfterID: max(d.After, 0), Limit: customersPage + 1}); err != nil {
 		s.serverError(w, r, err)
 		return
+	}
+	if len(d.List) > customersPage {
+		d.List = d.List[:customersPage]
+		d.Next = d.List[customersPage-1].ID
 	}
 	s.render(w, r, http.StatusOK, "customers", &Page{Title: "Customers", Nav: "customers", Data: d})
 }
@@ -561,7 +572,10 @@ func (s *Server) handlePackageSave(w http.ResponseWriter, r *http.Request) {
 	// so one suspended or moved to another package meanwhile is skipped
 	// (applying the copy read here would undo that)
 	if p.ID != 0 {
-		list, _ := s.store.Customers(r.Context(), store.CustomerFilter{})
+		list, err := s.store.AllCustomers(r.Context(), store.CustomerFilter{})
+		if err != nil {
+			s.log.Warn("customers of the package not read; limits not applied", "package", p.Slug, "err", err)
+		}
 		var ids []int64
 		for _, c := range list {
 			if c.PackageID == p.ID && c.Status != store.StatusTerminated {
@@ -606,7 +620,7 @@ type overUse struct {
 // checked: a customer already above them is no news.
 func (s *Server) overNewLimits(ctx context.Context, lang string, old, p *store.Package) []overUse {
 	lower := func(o, n int) bool { return n < o }
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return nil
 	}

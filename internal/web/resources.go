@@ -37,7 +37,7 @@ type resourcesData struct {
 
 func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		s.serverError(w, r, err)
 		return

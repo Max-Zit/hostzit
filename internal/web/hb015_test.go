@@ -477,3 +477,80 @@ func TestFourEyesOffNeedsApproval(t *testing.T) {
 		t.Fatal("four-eyes approval still on after the approval")
 	}
 }
+
+// R-S8, R-N6: a round writes back only its status fields (settings saved
+// meanwhile stay); a list of accounts that cannot be read is a failed
+// round, not an empty good one.
+func TestRemoteBackupRoundStatus(t *testing.T) {
+	e, _, _, _ := logicEnv(t)
+	ctx := context.Background()
+	rb := e.srv.remoteBackup(ctx)
+	rb.Enabled, rb.Keep = true, 7
+	if err := e.st.SetSetting(ctx, settingRemoteBackup, rb); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.help = &opHelper{next: e.hp, answer: func(op, _ string, _ any) (bool, error) {
+		switch op {
+		case "rbackup.init", "rbackup.forget":
+			return true, nil
+		case "rbackup.run":
+			// the administrator saves other settings during the round
+			cur := e.srv.remoteBackup(ctx)
+			cur.Keep = 30
+			_ = e.st.SetSetting(ctx, settingRemoteBackup, cur)
+			return true, nil
+		}
+		return false, nil
+	}}
+	e.srv.remoteBackupRound(ctx, true)
+	got := e.srv.remoteBackup(ctx)
+	if got.Keep != 30 {
+		t.Fatalf("the round wrote its old settings back: keep %d", got.Keep)
+	}
+	if got.Running || got.LastOK != 1 || got.LastFail != 0 {
+		t.Fatalf("status %+v", got)
+	}
+	// the list cannot be read (here: the context ends after the init)
+	cctx, cancel := context.WithCancel(ctx)
+	e.srv.help = &opHelper{next: e.hp, answer: func(op, _ string, _ any) (bool, error) {
+		if op == "rbackup.init" {
+			cancel()
+			return true, nil
+		}
+		return true, nil
+	}}
+	e.srv.remoteBackupRound(cctx, true)
+	got = e.srv.remoteBackup(ctx)
+	if got.Running || got.LastFail != 1 || !strings.Contains(got.LastError, "list of accounts") {
+		t.Fatalf("unreadable list: %+v", got)
+	}
+}
+
+// R-N7: every loop over all customers goes past a page; the hourly EmailZit
+// run never forgets the mapping of a customer beyond it.
+func TestAllCustomersPaged(t *testing.T) {
+	e, a, _, _ := logicEnv(t)
+	ctx := context.Background()
+	for _, u := range []string{"cust2", "cust3", "cust4"} {
+		a.ok("/customers/new", url.Values{"username": {u}, "package": {"1"}, "password": {"cust password 123"}})
+	}
+	e.st.SetCustomerPage(2)
+	all, err := e.st.AllCustomers(ctx, store.CustomerFilter{})
+	if err != nil || len(all) != 4 {
+		t.Fatalf("%d customers, %v", len(all), err)
+	}
+	last := all[3]
+	// a linked EmailZit knows the last customer: the run keeps it
+	f := newFakeEZ(t, nil)
+	pairEmailZit(t, a, f)
+	l := firstLink(e)
+	e.srv.setCustomerLink(ctx, last.UUID, l.ID)
+	e.srv.resolveAllCustomers(ctx)
+	if _, ok := e.srv.customerLinkMap(ctx)[last.UUID]; !ok {
+		t.Fatal("the mapping of a customer beyond the first page was forgotten")
+	}
+	// the customer list pages too
+	if body := a.page("/customers"); !strings.Contains(body, "cust4") {
+		t.Fatal("list")
+	}
+}

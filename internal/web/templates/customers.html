@@ -21,6 +21,7 @@
     <td>{{template "badge" (st $ .Status)}}</td>
   </tr>{{end}}</tbody>
 </table></div>
+{{if or .Data.After .Data.Next}}<p class="row mt">{{if .Data.After}}<a class="btn secondary" href="/customers?q={{.Data.Q}}&amp;status={{.Data.Status}}">{{.T "First page"}}</a>{{end}}{{if .Data.Next}}<a class="btn secondary" href="/customers?q={{.Data.Q}}&amp;status={{.Data.Status}}&amp;after={{.Data.Next}}">{{.T "Next page"}}</a>{{end}}</p>{{end}}
 {{else}}
 <div class="empty">{{template "icon" "users"}}<p>{{.T "No customers yet."}}</p>{{if .User.CanWrite}}<a class="btn primary" href="/customers/new">{{template "icon" "plus"}}{{.T "New customer"}}</a>{{end}}</div>
 {{end}}

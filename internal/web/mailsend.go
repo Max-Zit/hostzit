@@ -254,7 +254,7 @@ func (s *Server) dkimRecordsSame(ctx context.Context, z *store.Zone, want []host
 // syncAllMail runs syncMailAccount for every customer (a safety net for
 // changes that did not pass applyCustomer or applySite).
 func (s *Server) syncAllMail(ctx context.Context) {
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return
 	}
@@ -435,7 +435,7 @@ func (s *Server) syncLocalEmailZit(ctx context.Context) {
 	if _, ok := s.localLink(ctx); !ok {
 		return
 	}
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return
 	}

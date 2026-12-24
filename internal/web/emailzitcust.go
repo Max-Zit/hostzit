@@ -141,7 +141,7 @@ func (s *Server) resolveAllCustomers(ctx context.Context) {
 		s.ezMu.Unlock()
 		return
 	}
-	list, err := s.store.Customers(ctx, store.CustomerFilter{})
+	list, err := s.store.AllCustomers(ctx, store.CustomerFilter{})
 	if err != nil {
 		return
 	}
