@@ -212,7 +212,9 @@ func (s *Server) syncWebUIDs(ctx context.Context, c *store.Customer) {
 			uids = append(uids, u)
 		}
 	}
-	err := s.emailzitCall(ctx, l, http.MethodPut, "/api/v1/customers/"+c.UUID+"/web-uids", map[string]any{"uids": uids})
+	// signed: EmailZit takes the uids only from this server, and behind
+	// 1:1 NAT our address does not show that (localproof.go)
+	err := s.emailzitCallSigned(ctx, l, http.MethodPut, "/api/v1/customers/"+c.UUID+"/web-uids", map[string]any{"uids": uids}, true)
 	var ez *ezError
 	if err != nil && !(errors.As(err, &ez) && ez.Status == http.StatusNotFound) {
 		s.log.Warn("EmailZit web uids not sent", "customer", c.Username, "err", err)

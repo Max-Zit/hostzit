@@ -278,7 +278,16 @@ func TestEmailZitSwitchAndWebUIDs(t *testing.T) {
 	ctx := context.Background()
 	got := make(chan string, 8)
 	f := newFakeEZ(t, func(w http.ResponseWriter, r *http.Request) {
-		got <- r.Method + " " + r.URL.Path
+		msg := r.Method + " " + r.URL.Path
+		if strings.HasSuffix(r.URL.Path, "/web-uids") {
+			// signed with the key of the local socket (localproof.go)
+			b, _ := io.ReadAll(r.Body)
+			ts := r.Header.Get(localProofTimeHeader)
+			if ts == "" || r.Header.Get(localProofHeader) != localProofMAC(localProofKey(), r.Method, r.URL.Path, ts, b) {
+				msg += " without a good proof"
+			}
+		}
+		got <- msg
 		w.WriteHeader(http.StatusNotFound) // web-uids of a customer EmailZit does not know
 	})
 	a := e.setupAdmin()

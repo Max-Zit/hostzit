@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -745,6 +746,21 @@ func TestLocalAPISocket(t *testing.T) {
 	}
 	if c := do(peer, "/api/v1/customers"); c != http.StatusNotFound {
 		t.Fatalf("customers over the socket: %d", c)
+	}
+	// the key of the proofs: only to a checked peer, and the one the
+	// calls to the EmailZit on this server are signed with
+	if c := do(context.Background(), "/api/v1/zit/local-proof"); c != http.StatusForbidden {
+		t.Fatalf("key to an unchecked peer: %d", c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/zit/local-proof", nil).WithContext(peer))
+	var out struct{ Key string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Key != base64.StdEncoding.EncodeToString(localProofKey()) {
+		t.Fatalf("key: %d %s", rec.Code, rec.Body.String())
+	}
+	hdr := localProofHeaders(http.MethodPut, "/api/v1/customers/u/web-uids", []byte(`{"uids":[1]}`), time.Now())
+	if hdr.Get(localProofHeader) != localProofMAC(localProofKey(), http.MethodPut, "/api/v1/customers/u/web-uids", hdr.Get(localProofTimeHeader), []byte(`{"uids":[1]}`)) {
+		t.Fatal("the headers do not carry the proof of the call")
 	}
 }
 
