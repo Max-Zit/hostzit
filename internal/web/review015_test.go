@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/max-zit/hostzit/internal/auth"
 	"github.com/max-zit/hostzit/internal/helper"
 	"github.com/max-zit/hostzit/internal/store"
 )
@@ -282,4 +285,29 @@ func userNamed(t *testing.T, e *env, name string) *store.User {
 	}
 	t.Fatalf("no user %s", name)
 	return nil
+}
+
+// A moved account's password hash may not cost more than this server's
+// own; sign-ins from the server itself may use the reserved hashing slot.
+func TestImportedHashCapAndReservedSlot(t *testing.T) {
+	e, _, c, _ := logicEnv(t)
+	ctx := context.Background()
+	own, _ := e.st.PasswordHash(ctx, c.UserID)
+	costly := strings.Replace(own, "m=65536,", "m=2097152,", 1)
+	if costly == own {
+		t.Fatalf("hash %s", own)
+	}
+	if err := e.st.SetPasswordHash(ctx, c.UserID, costly); err == nil {
+		t.Fatal("costly hash stored")
+	}
+	if err := e.st.SetPasswordHash(ctx, c.UserID, own); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/login", nil)
+	r.RemoteAddr = "127.0.0.1:5555"
+	release := auth.TakeSlotsForTesting(auth.MaxConcurrentHashes - 1)
+	defer release()
+	if _, err := e.st.CheckPassword(e.srv.hashCtx(r), "shop", "shop password 123"); err != nil {
+		t.Fatalf("the server itself did not get the reserved slot: %v", err)
+	}
 }
