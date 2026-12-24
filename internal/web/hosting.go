@@ -248,7 +248,15 @@ func (s *Server) applyCustomerLocked(ctx context.Context, by string, c *store.Cu
 	if err != nil {
 		return err
 	}
-	err = s.call(ctx, by, "account.apply", a, nil)
+	var res struct {
+		Warnings []string `json:"warnings"`
+	}
+	err = s.call(ctx, by, "account.apply", a, &res)
+	if len(res.Warnings) > 0 {
+		// e.g. a home folder the account replaced with a file: the rest
+		// was applied
+		s.log.Warn("account applied with warnings", "account", c.Username, "warnings", strings.Join(res.Warnings, "; "))
+	}
 	_ = s.store.MarkCustomerApplied(ctx, c.ID, err)
 	if err == nil {
 		s.syncMailAccount(ctx, by, c)
@@ -482,17 +490,20 @@ func (s *Server) setStatus(ctx context.Context, by string, c *store.Customer, st
 	if err != nil {
 		return err
 	}
+	// a failed account apply does not stop the rest: the websites (the
+	// suspended page) and the timers still follow the new status, and every
+	// error is reported together
+	var errs []error
 	if err := s.applyCustomer(ctx, by, c); err != nil {
-		return err
+		errs = append(errs, fmt.Errorf("account: %w", err))
 	}
 	sites, err := s.store.Sites(ctx, c.ID)
 	if err != nil {
-		return err
+		errs = append(errs, err)
 	}
-	var errs []error
 	for _, x := range sites {
 		if err := s.applySite(ctx, by, x, false); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("%s: %w", x.Domain, err))
 		}
 	}
 	// cron jobs run only for active accounts (applyCron disables them
