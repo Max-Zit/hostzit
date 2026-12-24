@@ -143,7 +143,7 @@ func TestConnectFlow(t *testing.T) {
 		t.Fatalf("page %d, CSP %q", resp.StatusCode, csp)
 	}
 	if !strings.Contains(page, `name="fullzit"`) || strings.Contains(page, "connect-host") || strings.Contains(page, "<b>console</b>") ||
-		!strings.Contains(page, "MSP &lt;b&gt;console&lt;/b&gt;") || !strings.Contains(page, `name="actions" checked`) || strings.Contains(page, `name="redirect_uri"`) ||
+		strings.Contains(page, "MSP") || !strings.Contains(page, `name="actions" checked`) || strings.Contains(page, `name="redirect_uri"`) ||
 		strings.Contains(page, `name="trusted"`) || strings.Contains(page, `name="days"`) || !strings.Contains(page, "365 days") {
 		t.Fatalf("connect page:\n%s", page)
 	}
@@ -234,7 +234,8 @@ func TestConnectFlow(t *testing.T) {
 	}
 	mu.Unlock()
 	// now known: no typing; Settings → FullZit connections lists it
-	if pg := a.page(c.path()); strings.Contains(pg, `name="fullzit"`) || !strings.Contains(pg, "connect-host") || !strings.Contains(pg, "carry out actions") {
+	if pg := a.page(c.path()); strings.Contains(pg, `name="fullzit"`) || !strings.Contains(pg, "connect-host") || !strings.Contains(pg, "carry out actions") ||
+		!strings.Contains(pg, "MSP &lt;b&gt;console&lt;/b&gt;") {
 		t.Fatal("known FullZit must be shown, not typed")
 	}
 	sec := a.page("/settings/connect")
@@ -810,6 +811,10 @@ func TestConnectLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// a provider other than the FullZit that asks (TestConnectSelfSSO)
+	if err := e.st.SetSetting(ctx, settingOIDC, OIDCSettings{Issuer: "https://login.example.com", ClientID: "hostzit"}); err != nil {
+		t.Fatal(err)
+	}
 	c := newConnectTry("read")
 	if pg := a.page(c.path()); !strings.Contains(pg, "90 days") {
 		t.Fatal("company sign-in session: not 90 days")
@@ -907,4 +912,126 @@ func TestConnectGuard(t *testing.T) {
 	if wait, _ := g.wait("172.16.0.1"); wait <= 0 {
 		t.Fatal("the shared entry of new sources is not limited")
 	}
+}
+
+// The typed address is compared with host and port; the hint says that a
+// port other than 443 is part of it. A wrong address or a wrong
+// confirmation shows the form again with what was typed (the wrong
+// confirmation still counts), and the same page can then be allowed.
+func TestConnectTypedPort(t *testing.T) {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	const redirect = "https://fz.example.com:8443/connect/callback"
+	c := newConnectTry("read")
+	c.query.Set("redirect_uri", redirect)
+	id := e.connectOpen(a, c)
+	if pg := a.page(c.path()); !strings.Contains(pg, "a port other than 443 is part of the address, for example fullzit.example.com:8443") {
+		t.Fatal("the hint does not name the port")
+	}
+	form := func(body, typed string) bool {
+		return strings.Contains(body, `action="/connect"`) && strings.Contains(body, `name="req" value="`+id+`"`) &&
+			strings.Contains(body, `name="fullzit" value="`+typed+`"`) && strings.Contains(body, `name="stepup_password"`)
+	}
+	for _, typed := range []string{"fz.example.com", "https://fz.example.com", "fz.example.com:443", "fz.example.com:9443", "https://fz.example.com:8444/"} {
+		st, body, loc := a.post("/connect", url.Values{"req": {id}, "do": {"allow"}, "fullzit": {typed}, "stepup_password": {adminPW}})
+		if st != http.StatusBadRequest || loc != "" || !form(body, typed) || !strings.Contains(body, "Type the address of FullZit yourself") {
+			t.Fatalf("typed %q: %d %q, form shown again: %v", typed, st, loc, form(body, typed))
+		}
+	}
+	// right address, wrong password: the form again, the attempt counted
+	st, body, loc := a.post("/connect", url.Values{"req": {id}, "do": {"allow"}, "fullzit": {"fz.example.com:8443"}, "stepup_password": {"wrong password 123"}})
+	if st != http.StatusUnauthorized || loc != "" || !form(body, "fz.example.com:8443") {
+		t.Fatalf("wrong password: %d %q:\n%s", st, loc, body)
+	}
+	if !strings.Contains(a.page("/audit"), "FullZit connection refused: wrong password") {
+		t.Fatal("the wrong confirmation was not counted")
+	}
+	st, _, loc = a.post("/connect", url.Values{"req": {id}, "do": {"allow"}, "fullzit": {"https://FZ.example.com:8443/"}, "stepup_password": {adminPW}})
+	if st != http.StatusSeeOther || !strings.HasPrefix(loc, redirect+"?code=") {
+		t.Fatalf("allow with the port: %d %q", st, loc)
+	}
+	e.srv.Wait()
+}
+
+// An unknown FullZit cannot be allowed from a session that its own company
+// sign-in made (issuer origin = redirect origin): no form on the page, 403
+// on a post. A known one can; another provider, another port or a
+// password session can too. The name FullZit sends shows only for a known
+// address.
+func TestConnectSelfSSO(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.setupAdmin()
+	uid := e.userID("root1")
+	e.connectNew(a, nil) // fullzit.example.com is known now
+	const redirect2 = "https://fz2.example.com/connect/callback"
+	c2 := newConnectTry("read")
+	c2.query.Set("redirect_uri", redirect2)
+	id := e.connectOpen(a, c2) // opened before: a crafted post later
+	if pg := a.page(c2.path()); strings.Contains(pg, "MSP") {
+		t.Fatal("the name is shown for an unknown address")
+	}
+	if pg := a.page(newConnectTry("read").path()); !strings.Contains(pg, "MSP &lt;b&gt;console&lt;/b&gt;") {
+		t.Fatal("the name is not shown for a known address")
+	}
+	issuer := func(iss string) {
+		t.Helper()
+		if err := e.st.SetSetting(ctx, settingOIDC, OIDCSettings{Issuer: iss, ClientID: "hostzit"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xs, err := e.st.UserSessions(ctx, uid)
+	if err != nil || len(xs) == 0 {
+		t.Fatal(xs, err)
+	}
+	for i := range xs {
+		if err := e.st.MarkSessionCompany(ctx, &xs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const refusal = "a FullZit may not approve itself"
+	refused := func(iss string) bool {
+		t.Helper()
+		issuer(iss)
+		pg := a.page(c2.path())
+		noForm := !strings.Contains(pg, `action="/connect"`) && !strings.Contains(pg, `name="stepup_password"`)
+		if strings.Contains(pg, refusal) != noForm {
+			t.Fatalf("issuer %q: sentence and form disagree:\n%s", iss, pg)
+		}
+		return noForm
+	}
+	for _, iss := range []string{"https://fz2.example.com", "https://FZ2.example.com/realms/main", "https://fz2.example.com:443/oidc", ""} {
+		if !refused(iss) {
+			t.Fatalf("issuer %q: Allow offered from FullZit's own sign-in", iss)
+		}
+	}
+	// a crafted post is refused too and audited; the request stays open
+	st, body, loc := a.post("/connect", url.Values{"req": {id}, "do": {"allow"}, "fullzit": {"fz2.example.com"}, "stepup_password": {adminPW}})
+	if st != http.StatusForbidden || loc != "" || !strings.Contains(body, refusal) || strings.Contains(body, `name="stepup_password"`) {
+		t.Fatalf("post from FullZit's own sign-in: %d %q", st, loc)
+	}
+	if !strings.Contains(a.page("/audit"), "refused: the session came from the company sign-in of that FullZit") {
+		t.Fatal("refusal not audited")
+	}
+	// a known address may be renewed from it
+	issuer("https://fullzit.example.com")
+	e.connectAllow(a, newConnectTry("read"), nil)
+	for _, iss := range []string{"https://login.example.com", "https://fz2.example.com:8443", "http://fz2.example.com"} {
+		if refused(iss) {
+			t.Fatalf("issuer %q: refused although it is another origin", iss)
+		}
+	}
+	issuer("https://login.example.com")
+	if st, _, loc := a.post("/connect", url.Values{"req": {id}, "do": {"allow"}, "fullzit": {"fz2.example.com"}, "stepup_password": {adminPW}}); st != http.StatusSeeOther || !strings.HasPrefix(loc, redirect2+"?code=") {
+		t.Fatalf("allow with another provider: %d %q", st, loc)
+	}
+	// a password session of the same administrator may allow it
+	issuer("https://fz2.example.com")
+	b := e.client(e.admin.URL)
+	b.ok("/login", url.Values{"username": {"root1"}, "password": {adminPW}})
+	f := url.Values{"req": {e.connectOpen(b, c2)}, "do": {"allow"}, "fullzit": {"fz2.example.com"}, "stepup_password": {adminPW}}
+	if st, _, loc := b.post("/connect", f); st != http.StatusSeeOther || !strings.HasPrefix(loc, redirect2+"?code=") {
+		t.Fatalf("allow from a password session: %d %q", st, loc)
+	}
+	e.srv.Wait()
 }

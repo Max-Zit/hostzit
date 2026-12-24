@@ -40,7 +40,10 @@ import (
 //     Allow; the checked request is kept on the server (the form carries
 //     only its id), a bad one is an error page here, never a redirect;
 //   - a FullZit address without a connection must be typed by the
-//     administrator; it is known only after a completed exchange;
+//     administrator (host and port); it is known only after a completed
+//     exchange, and the name FullZit sends is shown only for known ones;
+//   - an unknown FullZit cannot be allowed from a session that the company
+//     sign-in of that same FullZit made: it may not vouch for itself;
 //   - the page may not be framed and its form may only end up on this
 //     panel or the checked FullZit origin (form-action);
 //   - Allow needs the authenticator code, or else the password;
@@ -349,6 +352,10 @@ type connectData struct {
 	Actions   bool
 	Days      int
 	Cancelled bool
+	// SelfSSO: the address is unknown and the administrator's session was
+	// made by the company sign-in of the FullZit that asks; FullZit may not
+	// vouch for itself, so the page has no Allow form.
+	SelfSSO bool
 }
 
 // connectCSP is the policy of the connection page: like every page, but
@@ -386,6 +393,30 @@ func connectLifetime(r *http.Request) int {
 	return connectDays
 }
 
+// connectSelfSSO reports whether the current session of the approver was
+// made by the company sign-in (OIDC, with or without the second factor
+// that followed it) of the FullZit at origin: the origin of the configured
+// issuer equals the origin of the redirect URI (host and port). The
+// session does not keep the issuer, so the current setting is compared; a
+// company sign-in session while no issuer can be read any more (the
+// setting was removed) counts as such too, since it cannot be shown to
+// come from another provider.
+func (s *Server) connectSelfSSO(r *http.Request, origin string) bool {
+	x := sessionFrom(r)
+	if x == nil || !x.Company {
+		return false
+	}
+	iss, err := url.Parse(strings.TrimSpace(s.oidcSettings(r.Context()).Issuer))
+	if err != nil || iss.Host == "" {
+		return true
+	}
+	if !strings.EqualFold(iss.Scheme, "https") {
+		return false // an http issuer is never the https origin of FullZit
+	}
+	o, _, ok := originOf(iss)
+	return !ok || o == origin
+}
+
 // handleConnect shows the page. The request is checked first: a bad one
 // is an error page for everybody. FullZit's link is a cross-site
 // navigation, on which the browser does not send the strict session
@@ -407,9 +438,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		u := userFrom(r)
 		cur := s.connectLink(r.Context(), q.Origin)
 		d := &connectData{Req: q, ID: s.connectPending.put(r.URL.RawQuery, u.ID, s.now()), Known: cur != nil, Current: cur, Actions: q.Act(), Days: connectLifetime(r)}
+		d.SelfSSO = !d.Known && s.connectSelfSSO(r, q.Origin)
 		known := "unknown"
 		if d.Known {
 			known = "known"
+		}
+		if d.SelfSSO {
+			known += ", own company sign-in: no Allow"
 		}
 		s.audit(r, "connect.show", "connect:"+q.Host, "FullZit connection page of %s (%s address) shown, asks %s", q.Origin, known, q.Access)
 		s.showConnect(w, r, http.StatusOK, d, nil)
@@ -458,7 +493,16 @@ func (s *Server) handleConnectPost(w http.ResponseWriter, r *http.Request) {
 		s.showConnect(w, r, http.StatusOK, &connectData{Cancelled: true}, nil)
 		return
 	}
+	if !d.Known && s.connectSelfSSO(r, q.Origin) {
+		// the page had no Allow form; a crafted post is refused the same way
+		d.SelfSSO = true
+		s.audit(r, "connect.refused", "connect:"+q.Host, "FullZit connection of %s refused: the session came from the company sign-in of that FullZit", q.Origin)
+		s.showConnect(w, r, http.StatusForbidden, d, nil)
+		return
+	}
 	if !d.Known && !typedOK {
+		// the form comes again with what was typed and the error; the
+		// request stays open (it is taken only by Allow or Cancel)
 		s.showConnect(w, r, http.StatusBadRequest, d, errConnectTyped)
 		return
 	}

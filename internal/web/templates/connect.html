@@ -11,15 +11,19 @@
   {{if $d.Known}}
   <p class="muted">{{$.T "This FullZit asks for access to this server:"}}</p>
   <p class="connect-host mono"><b>{{.Origin}}</b></p>
+  {{with .Name}}<p class="small muted">{{$.T "Name sent by the requester (proves nothing): %s" .}}</p>{{end}}
   {{with $d.Current}}<p class="small muted">{{if .ActionTokenID}}{{$.T "It is connected now with the rights read and carry out actions. Allowing again replaces its tokens with the rights ticked below."}}{{else}}{{$.T "It is connected now with the right read. Allowing again replaces its tokens with the rights ticked below."}}{{end}}</p>{{end}}
   {{else}}
   <p><b>{{$.T "A FullZit this server does not know asks for access."}}</b></p>
   <p class="small muted">{{$.T "Anybody can send you a link to this page. Allow it only if you started the connection yourself in your FullZit; to confirm, type the address of that FullZit below."}}</p>
   {{end}}
-  {{with .Name}}<p class="small muted">{{$.T "Name sent by the requester (proves nothing): %s" .}}</p>{{end}}
+  {{if $d.SelfSSO}}
+  <div class="flash warn connect-self" role="alert">{{template "icon" "alert"}}<span>{{$.T "You are signed in through the company sign-in of this FullZit, and a FullZit may not approve itself. To allow it the first time, sign in with your user name and password instead (not through the company sign-in)."}}</span></div>
+  <p><a href="/">{{$.T "Back to the overview"}}</a></p>
+  {{else}}
   <form method="post" action="/connect" class="stack mt">
     <input type="hidden" name="req" value="{{$d.ID}}">
-    {{if not $d.Known}}<label>{{$.T "Address of FullZit"}}<input name="fullzit" value="{{$d.Typed}}" class="mono" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="fullzit.example.com"><small>{{$.T "Type the address of your FullZit yourself (https:// may be left out). It must be the FullZit you started from."}}</small></label>{{end}}
+    {{if not $d.Known}}<label>{{$.T "Address of FullZit"}}<input name="fullzit" value="{{$d.Typed}}" class="mono" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="fullzit.example.com"><small>{{$.T "Type the address of your FullZit yourself (https:// may be left out). It must be the FullZit you started from; a port other than 443 is part of the address, for example fullzit.example.com:8443."}}</small></label>{{end}}
     <fieldset class="stack"><legend>{{$.T "Rights"}}</legend>
       <label class="check"><input type="checkbox" checked disabled><span>{{$.T "Read: customers, packages, websites, certificates, server status and events. No passwords or other secrets."}}</span></label>
       {{if .Act}}<label class="check"><input type="checkbox" name="actions" {{if $d.Actions}}checked{{end}}><span>{{$.T "Carry out actions: suspend and unsuspend customers. Nothing else."}}</span></label>{{end}}
@@ -30,6 +34,7 @@
     {{else}}<label>{{$.T "Current password"}}<input type="password" name="stepup_password" autocomplete="current-password"><small>{{$.T "Allowing FullZit needs your password."}}</small></label>{{end}}
     <div class="row"><button class="primary" name="do" value="allow">{{template "icon" "check"}}{{$.T "Allow"}}</button><button class="secondary" name="do" value="cancel" formnovalidate>{{$.T "Cancel"}}</button></div>
   </form>
+  {{end}}
 </section>
 {{end}}{{end}}
 {{end}}
