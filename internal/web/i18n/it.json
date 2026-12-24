@@ -45,6 +45,7 @@
   "A certificate was requested a few minutes ago; try again in 15 minutes.": "Un certificato è stato richiesto pochi minuti fa; riprova tra 15 minuti.",
   "A certificate will be requested automatically.": "Un certificato verrà richiesto automaticamente.",
   "A database and its user are created for it, the file editor in wp-admin is switched off and pretty links are set up.": "Vengono creati un database e il suo utente, l'editor dei file in wp-admin viene disattivato e vengono impostati i permalink leggibili.",
+  "A deletion of this customer is running; try again when it is done.": "È in corso l'eliminazione di questo cliente; riprova quando è terminata.",
   "A deployment is running already.": "È già in corso un deploy.",
   "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases.": "Un limite di spazio su disco inferiore all'uso attuale impedisce subito ai siti dell'account di salvare file. Lo spazio su disco conta solo i file, non i database.",
   "A dump of the whole database (SQL, gzip) is written to the folder backups of your account; download it in Files. Import it again under Databases or with any MySQL tool.": "Un dump dell'intero database (SQL, gzip) viene scritto nella cartella backups del tuo account; scaricalo in File. Importalo di nuovo in Database o con qualsiasi strumento MySQL.",

@@ -632,6 +632,13 @@ func (s *Server) apiCustomerStatus(status string) http.HandlerFunc {
 			writeJSON(w, http.StatusAccepted, map[string]any{"approval_id": a.ID, "status": "pending_approval"})
 			return
 		}
+		// a deletion of the customer holds its status for hours: answered
+		// now, not with a job that waits for it (setStatus refuses it too,
+		// should a deletion start between here and the job)
+		if _, busy := s.deleting.Load(c.ID); busy {
+			apiError(w, http.StatusConflict, "conflict", errDeletionRunning.Error())
+			return
+		}
 		by := apiActor(r)
 		j, err := s.runJob("customer."+status, &c.ID, c.Username, func(ctx context.Context) error {
 			err := s.setStatus(ctx, by, c, status, in.Reason)

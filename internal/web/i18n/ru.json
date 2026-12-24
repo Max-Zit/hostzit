@@ -45,6 +45,7 @@
   "A certificate was requested a few minutes ago; try again in 15 minutes.": "Сертификат был запрошен несколько минут назад; повторите через 15 минут.",
   "A certificate will be requested automatically.": "Сертификат будет запрошен автоматически.",
   "A database and its user are created for it, the file editor in wp-admin is switched off and pretty links are set up.": "Для него создаются база данных и её пользователь, редактор файлов в wp-admin отключается и настраиваются понятные ссылки.",
+  "A deletion of this customer is running; try again when it is done.": "Идёт удаление этого клиента; попробуйте снова, когда оно закончится.",
   "A deployment is running already.": "Развёртывание уже выполняется.",
   "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases.": "Лимит места на диске ниже текущего использования сразу не даёт сайтам аккаунта сохранять файлы. Место на диске учитывает только файлы, без баз данных.",
   "A dump of the whole database (SQL, gzip) is written to the folder backups of your account; download it in Files. Import it again under Databases or with any MySQL tool.": "Дамп всей базы (SQL, gzip) записывается в папку backups вашего аккаунта; скачайте его в разделе «Файлы». Снова импортируйте его в разделе «Базы данных» или любым инструментом MySQL.",

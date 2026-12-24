@@ -159,6 +159,39 @@ func (s *Server) lockStatus(id int64) func() {
 	return mu.Unlock
 }
 
+// errDeletionRunning: a status change while the customer is being deleted.
+var errDeletionRunning = errors.New("A deletion of this customer is running; try again when it is done.")
+
+// lockStatusForChange is lockStatus for a status change: a status change
+// holds the lock only for one update, so it waits for another one, but a
+// deletion holds it for as long as the account takes to delete (hours for
+// a large one), and then the change is refused at once with
+// errDeletionRunning instead of hanging the page or the job.
+func (s *Server) lockStatusForChange(ctx context.Context, id int64) (func(), error) {
+	m, _ := s.statusMu.LoadOrStore(id, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	for {
+		if mu.TryLock() {
+			return mu.Unlock, nil
+		}
+		if _, ok := s.deleting.Load(id); ok {
+			return nil, errDeletionRunning
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// markDeleting marks a customer as being deleted (under lockStatus) until
+// the returned function is called.
+func (s *Server) markDeleting(id int64) func() {
+	s.deleting.Store(id, true)
+	return func() { s.deleting.Delete(id) }
+}
+
 // lockLimits serialises the package-limit checks of one account with the
 // insert that follows them, so parallel requests cannot pass the same
 // count. It is not lockCustomer: the system changes after the insert take
@@ -493,8 +526,11 @@ func (s *Server) setStatus(ctx context.Context, by string, c *store.Customer, st
 		t := s.now().AddDate(0, 0, s.hostingSettings(ctx).GraceDays)
 		del = &t
 	}
-	unlock := s.lockStatus(c.ID)
-	err := s.store.SetCustomerStatus(ctx, c.ID, status, reason, del)
+	unlock, err := s.lockStatusForChange(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	err = s.store.SetCustomerStatus(ctx, c.ID, status, reason, del)
 	unlock()
 	if err != nil {
 		return err
@@ -733,6 +769,7 @@ func (s *Server) purgeOne(ctx context.Context, id int64) {
 	if err != nil || c.Status != store.StatusTerminated || c.DeleteAfter == nil || !c.DeleteAfter.Before(s.now()) {
 		return
 	}
+	defer s.markDeleting(id)()
 	if err := s.deleteAccount(ctx, "system", c); err != nil {
 		s.log.Warn("deleting a terminated customer failed", "customer", c.Username, "err", err)
 		return

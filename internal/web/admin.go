@@ -485,6 +485,7 @@ func (s *Server) startCustomerDelete(by, ip string, c *store.Customer, done func
 	return s.runJob("customer.delete", &c.ID, c.Username, func(ctx context.Context) error {
 		err := func() error {
 			defer s.lockStatus(c.ID)()
+			defer s.markDeleting(c.ID)()
 			cur, err := s.store.CustomerByID(ctx, c.ID)
 			if errors.Is(err, store.ErrNotFound) {
 				return errors.New("the customer was already deleted")

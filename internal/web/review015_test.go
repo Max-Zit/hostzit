@@ -475,3 +475,38 @@ func TestFourEyesApprovalKeepsALaterBlock(t *testing.T) {
 		}
 	}
 }
+
+// A deletion holds the customer's status lock for as long as the account
+// takes to delete: a status change meanwhile is refused at once (panel
+// flash, API 409) instead of hanging; with no deletion running a change
+// that meets a short lock waits for it and goes through.
+func TestStatusChangeDuringDeletion(t *testing.T) {
+	e, a, c, _ := logicEnv(t)
+	ctx := context.Background()
+	tok := e.makeToken(a, "billing", "customers:write")
+	unlock := e.srv.lockStatus(c.ID)
+	done := e.srv.markDeleting(c.ID)
+	start := time.Now()
+	_, _, loc := a.post("/customers/"+itoa(c.ID)+"/status", url.Values{"status": {"suspended"}, "reason": {"admin"}})
+	if page := a.page(loc); !strings.Contains(page, "A deletion of this customer is running") {
+		t.Fatalf("no flash about the running deletion at %s", loc)
+	}
+	if st, out, _ := e.apiCall(tok, http.MethodPost, "/api/v1/customers/shop/suspend", nil); st != http.StatusConflict || !strings.Contains(out["_body"].(string), "deletion of this customer is running") {
+		t.Fatalf("API during a deletion: %d %v", st, out["_body"])
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatalf("the refusals waited %v", time.Since(start))
+	}
+	if cur, _ := e.st.CustomerByID(ctx, c.ID); cur.Status != store.StatusActive {
+		t.Fatalf("status changed during the deletion: %s", cur.Status)
+	}
+	// a short hold by another status change: waited for, then done
+	done()
+	go func() { time.Sleep(200 * time.Millisecond); unlock() }()
+	if err := e.srv.setStatus(ctx, "test", c, store.StatusSuspended, "admin"); err != nil {
+		t.Fatalf("a change behind a short lock: %v", err)
+	}
+	if cur, _ := e.st.CustomerByID(ctx, c.ID); cur.Status != store.StatusSuspended {
+		t.Fatalf("status %s", cur.Status)
+	}
+}

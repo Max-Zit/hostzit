@@ -45,6 +45,7 @@
   "A certificate was requested a few minutes ago; try again in 15 minutes.": "数分前に証明書が要求されました。15 分後に再試行してください。",
   "A certificate will be requested automatically.": "証明書は自動的に申請されます。",
   "A database and its user are created for it, the file editor in wp-admin is switched off and pretty links are set up.": "データベースとそのユーザーが作成され、wp-admin のファイルエディターが無効になり、わかりやすいパーマリンクが設定されます。",
+  "A deletion of this customer is running; try again when it is done.": "この顧客の削除が実行中です。終わってからもう一度お試しください。",
   "A deployment is running already.": "デプロイはすでに実行中です。",
   "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases.": "現在の使用量より低いディスク容量の上限にすると、アカウントのサイトはすぐにファイルを保存できなくなります。ディスク容量はファイルのみを数え、データベースは含みません。",
   "A dump of the whole database (SQL, gzip) is written to the folder backups of your account; download it in Files. Import it again under Databases or with any MySQL tool.": "データベース全体のダンプ（SQL、gzip）がアカウントの backups フォルダーに書き込まれます。「ファイル」からダウンロードしてください。「データベース」または任意の MySQL ツールで再びインポートできます。",

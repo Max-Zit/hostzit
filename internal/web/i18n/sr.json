@@ -45,6 +45,7 @@
   "A certificate was requested a few minutes ago; try again in 15 minutes.": "Sertifikat je zatražen pre nekoliko minuta; pokušajte ponovo za 15 minuta.",
   "A certificate will be requested automatically.": "Sertifikat će biti zatražen automatski.",
   "A database and its user are created for it, the file editor in wp-admin is switched off and pretty links are set up.": "Pravi se baza sa korisnikom, editor fajlova u wp-admin-u se isključuje i podešavaju se lepi linkovi.",
+  "A deletion of this customer is running; try again when it is done.": "Brisanje ovog korisnika je u toku; pokušajte ponovo kada se završi.",
   "A deployment is running already.": "Postavljanje je već u toku.",
   "A disk space limit below the current use stops the account's websites from saving files at once. Disk space counts files only, not databases.": "Ograničenje prostora na disku ispod trenutne potrošnje odmah sprečava sajtove naloga da čuvaju fajlove. Prostor na disku računa samo fajlove, ne i baze.",
   "A dump of the whole database (SQL, gzip) is written to the folder backups of your account; download it in Files. Import it again under Databases or with any MySQL tool.": "Dump cele baze (SQL, gzip) se upisuje u folder backups vašeg naloga; preuzmite ga u Fajlovima. Ponovo ga uvezite u Bazama ili bilo kojim MySQL alatom.",

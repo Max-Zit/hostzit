@@ -22,7 +22,7 @@ PATCH  /api/v1/customers/{id}           {"name","email","password"}
 PUT    /api/v1/customers/{id}/package   {"package": "wp-pro"}
 POST   /api/v1/customers/{id}/suspend   {"reason": "billing"}
 POST   /api/v1/customers/{id}/unsuspend
-POST   /api/v1/customers/{id}/terminate
+POST   /api/v1/customers/{id}/terminate     (suspend, unsuspend, terminate: 409 dok traje brisanje korisnika)
 GET    /api/v1/customers/{id}/usage
 POST   /api/v1/customers/{id}/sso       → {"url": "…"} jednokratni link za prijavu, 60 s
 POST   /api/v1/customers/{id}/export    → posao: rezervna kopija naloga u ~/backups (409 busy dok jedna traje)
