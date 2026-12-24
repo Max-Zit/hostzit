@@ -63,13 +63,13 @@ func TestLoginGuardSweeps(t *testing.T) {
 	g := e.srv.guard
 	g.now = func() time.Time { return at }
 	for i := range 50 {
-		g.fail(ctx, "198.51.100."+strconv.Itoa(i+1), "nobody"+strconv.Itoa(i), "test")
+		g.fail(ctx, "198.51.100."+strconv.Itoa(i+1), PanelAdmin, "nobody"+strconv.Itoa(i), "test")
 	}
 	if len(g.users) != 50 || len(g.ips) != 50 {
 		t.Fatalf("failures not counted: %d users, %d addresses", len(g.users), len(g.ips))
 	}
 	at = at.Add(time.Duration(DefaultSecurity.WindowMinutes+1) * time.Minute)
-	g.fail(ctx, "203.0.113.9", "someone", "test")
+	g.fail(ctx, "203.0.113.9", PanelAdmin, "someone", "test")
 	if len(g.users) != 1 || len(g.ips) != 1 {
 		t.Fatalf("old failures kept: %d users, %d addresses", len(g.users), len(g.ips))
 	}

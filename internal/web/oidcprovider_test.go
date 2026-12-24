@@ -181,7 +181,7 @@ func TestOIDCProvider(t *testing.T) {
 	// token claims no sign-in method
 	_, _, sso := a.post("/customers/"+itoa(cust.ID)+"/login", url.Values{})
 	d := e.client(e.panel.URL)
-	if st, _, _ := d.get(mustURL(sso).Path); st != http.StatusSeeOther {
+	if st, body, _ := d.get(mustURL(sso).Path); st != http.StatusOK || !strings.Contains(body, `http-equiv="refresh"`) {
 		t.Fatalf("sso link refused: %s", sso)
 	}
 	_, _, loc := d.get(authURL)
@@ -209,7 +209,7 @@ func TestOIDCProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := e.client(e.panel.URL)
-	if st, _, _ := b.get("/sso/" + ssoTok); st != http.StatusSeeOther {
+	if st, body, _ := b.get("/sso/" + ssoTok); st != http.StatusOK || !strings.Contains(body, `http-equiv="refresh"`) {
 		t.Fatal("billing sso link refused")
 	}
 	b.page("/") // signed in

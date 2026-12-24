@@ -282,8 +282,15 @@ func (s *Server) handleOIDCToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cl := s.oidcClient(r.Context())
+	// a wrong client secret counts only toward the small limit of token
+	// addresses, never the sign-in block, and never limits a linked
+	// EmailZit (tokenLimiter)
+	if s.tokenLimited(r, tokenOIDCClient) {
+		oidcError(w, http.StatusTooManyRequests, "invalid_client", "too many failed client authentications, try again later")
+		return
+	}
 	if !s.clientAuth(r, cl) {
-		s.guard.fail(r.Context(), clientIP(r), "", "oidc client")
+		s.tokenFailed(r, tokenOIDCClient)
 		oidcError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 		return
 	}

@@ -772,10 +772,13 @@ func (s *Server) handleEmailZitPair(w http.ResponseWriter, r *http.Request) {
 	// with a token revoked by hand): the pairing proved them, so the block
 	// goes before EmailZit tests the new token
 	for _, a := range addrs {
-		if n, err := s.store.Unblock(ctx, a); err == nil && n > 0 {
-			s.audit(r, "login.unblock", "ip:"+a, "block lifted by the pairing with EmailZit %s", l.URL)
+		// an IPv6 address is blocked as its /64 (since 0.15)
+		for _, k := range slices.Compact([]string{a, guardKey(a)}) {
+			if n, err := s.store.Unblock(ctx, k); err == nil && n > 0 {
+				s.audit(r, "login.unblock", "ip:"+k, "block lifted by the pairing with EmailZit %s", l.URL)
+			}
 		}
-		s.guard.success(a, "")
+		s.guard.success(a, "", "")
 	}
 	// step 2: EmailZit gets HostZit's token (the link exists already, so
 	// the DNS it publishes right away is accepted)

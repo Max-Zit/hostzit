@@ -119,12 +119,14 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	fail := func(msg string) {
-		s.guard.fail(r.Context(), ip, "", "company sign-in")
+		// never the sign-in block: any page can make a browser load this
+		// address (tokenLimiter)
+		s.tokenFailed(r, tokenCompany)
 		s.log.Warn("company sign-in failed", "ip", ip, "reason", msg)
-		s.redirectErr(w, r, "/login", "Company sign-in failed: "+msg)
+		s.bounceErr(w, r, "/login", "Company sign-in failed: "+msg)
 	}
-	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
-		s.redirectErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
+	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() || s.tokenLimited(r, tokenCompany) {
+		s.bounceErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
 		return
 	}
 	ck, err := r.Cookie("hzoidc")
@@ -202,12 +204,17 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(parts[3])
+	// The provider is usually on another site: this answer is part of a
+	// navigation that began there, so the browser would not send the new
+	// strict session cookie on a redirect (the sign-in page would follow
+	// although the session exists). bouncePage goes on from this site.
+	lang := s.lang(r, u)
 	// the session is marked as made by the company sign-in, also through
 	// the second factor that follows (CONNECT gives its tokens 90 days)
 	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Company: true}
 	if s.oidcSettings(r.Context()).TrustMFA || s.DevNo2FA {
 		if s.finishLogin(w, r, x, u, "company sign-in") {
-			http.Redirect(w, r, next, http.StatusSeeOther)
+			s.bouncePage(w, lang, next, translate(lang, "Signing you in …"))
 		}
 		return
 	}
@@ -224,7 +231,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if !u.TOTPEnabled {
 		step = "/login/enroll"
 	}
-	http.Redirect(w, r, step+"?next="+url.QueryEscape(next), http.StatusSeeOther)
+	s.bouncePage(w, lang, step+"?next="+url.QueryEscape(next), translate(lang, "Signing you in …"))
 }
 
 type oidcData struct {

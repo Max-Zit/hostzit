@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"net/netip"
@@ -418,22 +417,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 // connectReopen answers the fixed page that opens the same address again
-// with b=1: a meta refresh and a link, no script (the policy forbids inline
-// scripts) and no text from the request.
+// with b=1 (bouncePage).
 func (s *Server) connectReopen(w http.ResponseWriter, r *http.Request) {
 	lang := s.lang(r, nil)
-	target := html.EscapeString("/connect?" + r.URL.RawQuery + "&b=1")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.WriteHeader(http.StatusOK)
-	// #nosec G705 -- the target is this page's own checked query, HTML-escaped; the texts are our own
-	_, _ = io.WriteString(w, `<!doctype html>
-<html lang="`+html.EscapeString(lang)+`"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="0;url=`+target+`"><title>HostZit</title><link rel="stylesheet" href="/static/app.css?v=`+assetVersion+`"></head>
-<body class="guest"><main class="guest-main"><div class="guest-card"><p>`+html.EscapeString(translate(lang, "Opening the connection page …"))+`</p>
-<p><a class="btn primary" href="`+target+`">`+html.EscapeString(translate(lang, "Continue"))+`</a></p></div></main></body></html>
-`)
+	s.bouncePage(w, lang, "/connect?"+r.URL.RawQuery+"&b=1", translate(lang, "Opening the connection page …"))
 }
 
 // handleConnectPost is Allow or Cancel. The request comes from the server

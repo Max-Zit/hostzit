@@ -454,13 +454,13 @@ func TestPanels(t *testing.T) {
 	}
 	u, _ := url.Parse(sso)
 	d := e.client(e.panel.URL)
-	if st, _, _ := d.get(u.Path); st != http.StatusSeeOther {
+	if st, body, _ := d.get(u.Path); st != http.StatusOK || !strings.Contains(body, `http-equiv="refresh"`) {
 		t.Fatal("sso link refused")
 	}
 	if !strings.Contains(d.page("/"), "as administrator root1") {
 		t.Fatal("no banner for the administrator")
 	}
-	if st, _, l := e.client(e.panel.URL).get(u.Path); st != http.StatusSeeOther || !strings.HasPrefix(l, "/login") {
+	if st, body, _ := e.client(e.panel.URL).get(u.Path); st != http.StatusOK || !strings.Contains(body, `content="0;url=/login"`) {
 		t.Fatal("sso link used twice")
 	}
 	// delete

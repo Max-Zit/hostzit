@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/max-zit/hostzit/internal/auth"
+	"github.com/max-zit/hostzit/internal/netacl"
 	"github.com/max-zit/hostzit/internal/store"
 )
 
@@ -215,7 +216,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.setupToken != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(r.FormValue("token"))), []byte(s.setupToken)) != 1 {
-		s.guard.fail(r.Context(), ip, "", "setup token")
+		s.guard.fail(r.Context(), ip, panelOf(r), "", "setup token")
 		fail("The setup token is wrong. It is in the file setup-token.txt in the server's data directory.")
 		return
 	}
@@ -285,9 +286,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusTooManyRequests, "login", p)
 		return
 	}
-	if s.guard.userThrottled(d.Username) {
-		auth.BurnTime(r.FormValue("password"))
+	if s.guard.userThrottled(r.Context(), ip, panelOf(r), d.Username) {
+		// as slow as a checked password, without taking a hashing slot
+		auth.WaitLikeVerify()
 		p.Error = translate(lang, "Too many failed attempts for this user. Try again later.")
+		s.render(w, r, http.StatusTooManyRequests, "login", p)
+		return
+	}
+	// the attempt counts from here on, before the password is hashed
+	done, ok := s.guard.begin(r.Context(), ip, panelOf(r), d.Username)
+	defer done()
+	if !ok {
+		auth.WaitLikeVerify()
+		p.Error = translate(lang, "Too many failed attempts. Try again later.")
 		s.render(w, r, http.StatusTooManyRequests, "login", p)
 		return
 	}
@@ -296,11 +307,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		err = store.ErrNotFound // the other panel's users do not exist here
 	}
 	if err != nil {
+		if errors.Is(err, auth.ErrBusy) {
+			s.busy(w)
+			p.Error = translate(lang, "The server is busy checking other sign-ins. Try again in a few seconds.")
+			s.render(w, r, http.StatusServiceUnavailable, "login", p)
+			return
+		}
 		if !errors.Is(err, store.ErrNotFound) {
 			s.serverError(w, r, err)
 			return
 		}
-		s.guard.fail(r.Context(), ip, d.Username, "password")
+		s.guard.fail(r.Context(), ip, panelOf(r), d.Username, "password")
 		s.auditAs(r, d.Username, "login.failed", "user:"+d.Username, "wrong username or password")
 		p.Error = translate(lang, "Wrong username or password.")
 		s.render(w, r, http.StatusUnauthorized, "login", p)
@@ -354,7 +371,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	}
 	s.setSessionCookie(w, r, tok, life)
 	_ = s.store.MarkLogin(r.Context(), u.ID)
-	s.guard.success(clientIP(r), u.Username)
+	s.guard.success(clientIP(r), panelOf(r), u.Username)
 	s.auditAs(r, u.Username, "login", "user:"+u.Username, "signed in (%s)", how)
 	return true
 }
@@ -378,7 +395,7 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() || s.guard.userThrottled(u.Username) {
+	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() || s.guard.userThrottled(r.Context(), ip, panelOf(r), u.Username) {
 		_ = s.store.DeleteSession(r.Context(), x.Hash)
 		s.clearSessionCookie(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -400,7 +417,7 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		how = "recovery code"
 	}
 	if !ok {
-		s.guard.fail(r.Context(), ip, u.Username, "second factor")
+		s.guard.fail(r.Context(), ip, panelOf(r), u.Username, "second factor")
 		s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "wrong second-factor code")
 		p.Error = p.T("The code is wrong or was already used.")
 		s.render(w, r, http.StatusUnauthorized, "login2fa", p)
@@ -459,7 +476,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), 0)
 	if tf.Secret == "" || !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Username, "second factor setup")
+		s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "second factor setup")
 		p.Error = p.T("The code is wrong. Check that the time of your phone is correct and try again.")
 		show(http.StatusBadRequest)
 		return
@@ -512,10 +529,17 @@ func (s *Server) handleLang(w http.ResponseWriter, r *http.Request) {
 // loginGuard counts failed sign-ins per address and per username in
 // memory. An address that reaches the limit is blocked in the database
 // (so a restart does not release it), each repeated block within a day
-// twice as long. A username that fails too often from many addresses is
-// only throttled for the window, so a guesser cannot lock an
-// administrator out for long. Loopback is never blocked: the server's own
-// console must always work.
+// twice as long. IPv6 addresses count per /64 (one customer line gets a
+// whole /64, so single addresses cost an attacker nothing) and are
+// blocked as that /64. A username that fails too often from many
+// addresses is only throttled for the window, so a guesser cannot lock an
+// administrator out for long; the two panels count their users apart. The
+// server itself (loopback) and the never-blocked addresses are neither
+// blocked nor throttled: the server's own console must always work.
+//
+// Attempts that are being checked count too (begin/end): requests sent
+// all at once cannot all pass the check before the first failure is
+// written down.
 type loginGuard struct {
 	store *store.Store
 	now   func() time.Time
@@ -524,6 +548,9 @@ type loginGuard struct {
 	mu    sync.Mutex
 	ips   map[string][]time.Time
 	users map[string][]time.Time
+	// attempts being checked right now, per address key and user key
+	ipsBusy   map[string]int
+	usersBusy map[string]int
 	// swept: when the maps were last cleared of old entries
 	swept time.Time
 }
@@ -531,7 +558,8 @@ type loginGuard struct {
 const maxBlock = 7 * 24 * time.Hour
 
 func newLoginGuard(st *store.Store, now func() time.Time) *loginGuard {
-	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{}}
+	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{},
+		ipsBusy: map[string]int{}, usersBusy: map[string]int{}}
 }
 
 func (g *loginGuard) settings(ctx context.Context) SecuritySettings {
@@ -543,6 +571,27 @@ func (g *loginGuard) settings(ctx context.Context) SecuritySettings {
 		return DefaultSecurity
 	}
 	return x
+}
+
+// guardKey is what the guard counts and blocks: an IPv4 address itself,
+// an IPv6 address as its /64.
+func guardKey(ip string) string {
+	a, ok := netacl.AddrOf(ip)
+	if !ok {
+		return ip
+	}
+	if a.Is6() && !a.Is4In6() {
+		if p, err := a.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return a.String()
+}
+
+// userKey: the same name in the admin and in the customer panel is two
+// users (a customer "admin" must not throttle the administrator "admin").
+func userKey(panel, username string) string {
+	return panel + "\x00" + strings.ToLower(username)
 }
 
 func prune(list []time.Time, since time.Time) []time.Time {
@@ -559,41 +608,100 @@ func (g *loginGuard) blocked(ctx context.Context, ip string) time.Time {
 	if g.exempt(ctx, ip) {
 		return time.Time{}
 	}
-	until, err := g.store.BlockedUntil(ctx, ip)
+	k := guardKey(ip)
+	until, err := g.store.BlockedUntil(ctx, k)
 	if err != nil {
 		return time.Time{}
+	}
+	if until.IsZero() && k != ip {
+		// a block of the single address (made before 0.15)
+		if t, err := g.store.BlockedUntil(ctx, ip); err == nil {
+			until = t
+		}
 	}
 	return until
 }
 
-func (g *loginGuard) userThrottled(username string) bool {
-	if username == "" {
+// userThrottled: the user failed too often in the window (from addresses
+// that are not exempt).
+func (g *loginGuard) userThrottled(ctx context.Context, ip, panel, username string) bool {
+	if username == "" || g.exempt(ctx, ip) {
 		return false
 	}
-	cfg := g.settings(context.Background())
+	cfg := g.settings(ctx)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	k := strings.ToLower(username)
+	k := userKey(panel, username)
 	g.users[k] = prune(g.users[k], g.now().Add(-time.Duration(cfg.WindowMinutes)*time.Minute))
 	return len(g.users[k]) >= 4*cfg.MaxAttempts
 }
 
-func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
+// begin counts an attempt that is about to be checked; ok is false when
+// the address or the user has no attempts left in the window (failures
+// plus attempts still being checked). done ends the attempt (call it
+// after fail or success; also when ok is false, it does nothing then).
+func (g *loginGuard) begin(ctx context.Context, ip, panel, username string) (done func(), ok bool) {
+	if g.exempt(ctx, ip) {
+		return func() {}, true
+	}
+	cfg := g.settings(ctx)
+	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
+	ik, uk := guardKey(ip), ""
+	if username != "" {
+		uk = userKey(panel, username)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ips[ik] = prune(g.ips[ik], since)
+	if len(g.ips[ik])+g.ipsBusy[ik] >= cfg.MaxAttempts {
+		return func() {}, false
+	}
+	if uk != "" {
+		g.users[uk] = prune(g.users[uk], since)
+		if len(g.users[uk])+g.usersBusy[uk] >= 4*cfg.MaxAttempts {
+			return func() {}, false
+		}
+		g.usersBusy[uk]++
+	}
+	g.ipsBusy[ik]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			countDown(g.ipsBusy, ik)
+			if uk != "" {
+				countDown(g.usersBusy, uk)
+			}
+		})
+	}, true
+}
+
+func countDown(m map[string]int, k string) {
+	if m[k] <= 1 {
+		delete(m, k)
+	} else {
+		m[k]--
+	}
+}
+
+func (g *loginGuard) fail(ctx context.Context, ip, panel, username, reason string) {
 	cfg := g.settings(ctx)
 	exempt := g.exempt(ctx, ip)
 	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
+	k := guardKey(ip)
 	g.mu.Lock()
 	g.sweep(since)
-	if username != "" {
-		k := strings.ToLower(username)
-		g.users[k] = append(prune(g.users[k], since), g.now())
+	if username != "" && !exempt {
+		uk := userKey(panel, username)
+		g.users[uk] = append(prune(g.users[uk], since), g.now())
 	}
 	var block bool
 	if !exempt {
-		g.ips[ip] = append(prune(g.ips[ip], since), g.now())
-		if len(g.ips[ip]) >= cfg.MaxAttempts {
+		g.ips[k] = append(prune(g.ips[k], since), g.now())
+		if len(g.ips[k]) >= cfg.MaxAttempts {
 			block = true
-			delete(g.ips, ip)
+			delete(g.ips, k)
 		}
 	}
 	g.mu.Unlock()
@@ -605,8 +713,8 @@ func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 			}
 			return min(b, maxBlock)
 		}
-		_, _ = g.store.BlockIP(ctx, ip, d, reason)
-		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+ip, "address blocked after failed sign-ins ("+reason+")")
+		_, _ = g.store.BlockIP(ctx, k, d, reason)
+		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+k, "address blocked after failed sign-ins ("+reason+")")
 	}
 }
 
@@ -631,11 +739,13 @@ func (g *loginGuard) sweep(since time.Time) {
 	}
 }
 
-func (g *loginGuard) success(ip, username string) {
+func (g *loginGuard) success(ip, panel, username string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.ips, ip)
-	delete(g.users, strings.ToLower(username))
+	delete(g.ips, guardKey(ip))
+	if username != "" {
+		delete(g.users, userKey(panel, username))
+	}
 }
 
 // urlPath returns the path and query of a same-site URL (the Referer).
@@ -648,4 +758,15 @@ func urlPath(raw string) (string, error) {
 		return u.Path + "?" + u.RawQuery, nil
 	}
 	return u.Path, nil
+}
+
+// busyRetry is the Retry-After of a sign-in refused because all password
+// hashing slots were taken (auth.ErrBusy).
+const busyRetry = "5"
+
+// busy sets the headers of a 503 answer to a sign-in that found no free
+// hashing slot; the caller writes the status and the page.
+func (s *Server) busy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", busyRetry)
+	w.Header().Set("Cache-Control", "no-store")
 }

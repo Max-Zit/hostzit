@@ -175,7 +175,7 @@ func (s *Server) apiTokenUser(w http.ResponseWriter, r *http.Request, tok string
 			s.apiClientLimit.fail(ip)
 			s.log.Warn("wrong API token from a trusted API client", "ip", ip, "error", code)
 		default:
-			s.guard.fail(ctx, ip, "", "API token")
+			s.guard.fail(ctx, ip, "", "", "API token")
 		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="HostZit", error="`+code+`"`)
 		apiError(w, http.StatusUnauthorized, "unauthorized", msg)

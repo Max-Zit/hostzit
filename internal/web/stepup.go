@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/max-zit/hostzit/internal/auth"
+	"github.com/max-zit/hostzit/internal/store"
 )
 
 // Step-up before an API token is made: a token works without the second
@@ -31,6 +32,44 @@ var errStepUpPassword = errors.New("A new API token needs your password, or sign
 //lint:ignore ST1005 a message for the page, translated as written
 var errStepUpBlocked = errors.New("Too many failed attempts. Try again later.")
 
+//lint:ignore ST1005 a message for the page, translated as written
+var errSignInBusy = errors.New("The server is busy checking other sign-ins. Try again in a few seconds.")
+
+// errWrongPassword: the password of a confirmation was wrong (the caller
+// counts the failure and writes the audit entry).
+var errWrongPassword = errors.New(wrongPasswordText)
+
+// wrongPasswordText is never shown (the callers show their own message).
+const wrongPasswordText = "wrong password"
+
+// guardBlocked is the check every confirmation of a signed-in user makes
+// before it looks at a code or a password: the address is blocked or the
+// user is throttled.
+func (s *Server) guardBlocked(r *http.Request, u *store.User) bool {
+	ip := clientIP(r)
+	return !s.guard.blocked(r.Context(), ip).IsZero() || s.guard.userThrottled(r.Context(), ip, panelOf(r), u.Username)
+}
+
+// verifyOwnPassword checks the password of a signed-in user (step-up,
+// password change, two-factor off). The attempt counts before the
+// password is hashed. It returns nil, errWrongPassword, errStepUpBlocked
+// (no attempts left) or errSignInBusy (no hashing slot free).
+func (s *Server) verifyOwnPassword(r *http.Request, u *store.User, pw string) error {
+	done, ok := s.guard.begin(r.Context(), clientIP(r), panelOf(r), u.Username)
+	defer done()
+	if !ok {
+		return errStepUpBlocked
+	}
+	_, err := s.store.CheckPassword(r.Context(), u.Username, pw)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, auth.ErrBusy):
+		return errSignInBusy
+	}
+	return errWrongPassword // ErrNotFound; other errors count as a failure too, as before
+}
+
 // confirmTokenStepUp checks the confirmation sent with the form; a wrong
 // one counts as a failed sign-in and goes into the audit log. It returns
 // how the user confirmed.
@@ -41,11 +80,11 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 		return "", errStepUpPassword
 	}
 	ip := clientIP(r)
-	if until := s.guard.blocked(ctx, ip); !until.IsZero() || s.guard.userThrottled(u.Username) {
+	if s.guardBlocked(r, u) {
 		return "", errStepUpBlocked
 	}
 	failed := func(how string, err error) (string, error) {
-		s.guard.fail(ctx, ip, u.Username, "API token confirmation")
+		s.guard.fail(ctx, ip, panelOf(r), u.Username, "API token confirmation")
 		s.audit(r, "api.token.stepup", "user:"+u.Username, "new API token refused: wrong %s", how)
 		return "", err
 	}
@@ -65,14 +104,16 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 		if !ok {
 			return failed("authenticator code", errStepUpCode)
 		}
-		s.guard.success(ip, u.Username)
+		s.guard.success(ip, panelOf(r), u.Username)
 		return "authenticator code", nil
 	}
 	if pw := r.FormValue("stepup_password"); pw != "" {
-		if _, err := s.store.CheckPassword(ctx, u.Username, pw); err != nil {
+		if err := s.verifyOwnPassword(r, u, pw); errors.Is(err, errWrongPassword) {
 			return failed("password", errStepUpPassword)
+		} else if err != nil {
+			return "", err
 		}
-		s.guard.success(ip, u.Username)
+		s.guard.success(ip, panelOf(r), u.Username)
 		return "password", nil
 	}
 	if x := sessionFrom(r); x != nil && x.ActingAdmin == "" && !x.SSO && s.now().Sub(x.CreatedAt) <= freshSignIn {
@@ -100,11 +141,11 @@ func (s *Server) confirmConnectStepUp(r *http.Request) (string, error) {
 		return "", errConnectStepUpPassword
 	}
 	ip := clientIP(r)
-	if until := s.guard.blocked(ctx, ip); !until.IsZero() || s.guard.userThrottled(u.Username) {
+	if s.guardBlocked(r, u) {
 		return "", errStepUpBlocked
 	}
 	failed := func(how string, err error) (string, error) {
-		s.guard.fail(ctx, ip, u.Username, "FullZit connection confirmation")
+		s.guard.fail(ctx, ip, panelOf(r), u.Username, "FullZit connection confirmation")
 		s.audit(r, "connect.stepup", "user:"+u.Username, "FullZit connection refused: wrong %s", how)
 		return "", err
 	}
@@ -124,16 +165,29 @@ func (s *Server) confirmConnectStepUp(r *http.Request) (string, error) {
 		if !ok {
 			return failed("authenticator code", errConnectStepUpCode)
 		}
-		s.guard.success(ip, u.Username)
+		s.guard.success(ip, panelOf(r), u.Username)
 		return "authenticator code", nil
 	}
 	pw := r.FormValue("stepup_password")
 	if pw == "" {
 		return "", errConnectStepUpPassword
 	}
-	if _, err := s.store.CheckPassword(ctx, u.Username, pw); err != nil {
+	if err := s.verifyOwnPassword(r, u, pw); errors.Is(err, errWrongPassword) {
 		return failed("password", errConnectStepUpPassword)
+	} else if err != nil {
+		return "", err
 	}
-	s.guard.success(ip, u.Username)
+	s.guard.success(ip, panelOf(r), u.Username)
 	return "password", nil
+}
+
+// refusalStatus is the status of a confirmation refused by
+// verifyOwnPassword: 503 with Retry-After when no hashing slot was free,
+// else 429.
+func (s *Server) refusalStatus(w http.ResponseWriter, err error) int {
+	if errors.Is(err, errSignInBusy) {
+		s.busy(w)
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusTooManyRequests
 }

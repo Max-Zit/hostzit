@@ -42,6 +42,11 @@ const SpoolRoot = "/var/spool/hostzit"
 // MaxMessage is the largest message a website may send.
 const MaxMessage = 10 << 20
 
+// MaxRecipients is the most recipients one message may have. sendmail
+// refuses more, and the mailer refuses a spool entry with more (the
+// account can write its spool directly, without sendmail).
+const MaxRecipients = 50
+
 // maxEnvelope is the largest envelope (.json) the helper reads from a
 // spool; sendmail writes a few hundred bytes.
 const maxEnvelope = 1 << 20
@@ -103,8 +108,8 @@ func RunSendmail(spool string, args []string, in io.Reader) error {
 	if len(q.To) == 0 {
 		return errors.New("sendmail: no recipients")
 	}
-	if len(q.To) > 50 {
-		return errors.New("sendmail: at most 50 recipients per message")
+	if len(q.To) > MaxRecipients {
+		return fmt.Errorf("sendmail: at most %d recipients per message", MaxRecipients)
 	}
 	var rb [6]byte
 	_, _ = rand.Read(rb[:])
@@ -372,9 +377,12 @@ func (m *mailer) wait() { m.wg.Wait() }
 // work delivers the queued messages of one account while the account is
 // under its hourly limit: first the messages that were never tried, in
 // order, then the retries, so new mail does not wait behind retries to
-// slow or unreachable servers. Every try counts against the limit (also
-// one that was deferred or refused by the receiver): a website cannot
-// make the server try a message to black-hole servers over and over.
+// slow or unreachable servers. The limit counts recipients, not messages
+// (since 0.15: one message to 50 addresses is 50): every recipient of
+// every try counts (also one that was deferred or refused by the
+// receiver), so a website can neither hide a mass mailing in a few
+// messages nor make the server try black-hole servers over and over. A
+// message with more recipients than the hour still allows waits.
 func (m *mailer) work(ctx context.Context, relay RelayConfig, name, dir string, ids []string) {
 	began := time.Now()
 	limit := m.limit(name)
@@ -395,13 +403,13 @@ func (m *mailer) work(ctx context.Context, relay RelayConfig, name, dir string, 
 				}
 			}
 			m.sent[name] = recent
-			over := len(recent) >= limit
+			room := limit - len(recent)
 			m.mu.Unlock()
-			if over {
+			if room <= 0 {
 				return // the rest waits until the hour allows more
 			}
 			mctx, cancel := context.WithTimeout(ctx, mailMessageTime)
-			m.deliverPass(mctx, relay, name, dir, id, pass)
+			m.deliverPass(mctx, relay, name, dir, id, pass, mailBudget{room: room, limit: limit})
 			cancel()
 		}
 	}
@@ -414,11 +422,15 @@ const (
 	passRetry
 )
 
+// mailBudget is what the hourly limit of the account still allows:
+// room recipients now, limit in a whole hour (limit 0 = no limit, tests).
+type mailBudget struct{ room, limit int }
+
 func (m *mailer) deliver(ctx context.Context, relay RelayConfig, account, dir, id string) {
-	m.deliverPass(ctx, relay, account, dir, id, passAny)
+	m.deliverPass(ctx, relay, account, dir, id, passAny, mailBudget{})
 }
 
-func (m *mailer) deliverPass(ctx context.Context, relay RelayConfig, account, dir, id string, pass int) {
+func (m *mailer) deliverPass(ctx context.Context, relay RelayConfig, account, dir, id string, pass int, budget mailBudget) {
 	envFile, emlFile := dir+"/"+id+".json", dir+"/"+id+".eml"
 	b, err := m.h.Sys.ReadAccountFile(envFile, maxEnvelope)
 	if err != nil {
@@ -440,11 +452,30 @@ func (m *mailer) deliverPass(ctx context.Context, relay RelayConfig, account, di
 		_ = m.h.Sys.Remove(envFile)
 		return
 	}
+	refuse := func(why string) {
+		shown := q.To[:min(len(q.To), 5)] // not thousands of addresses in the log
+		_ = m.h.Sys.Remove(envFile)
+		_ = m.h.Sys.Remove(emlFile)
+		m.h.recordMail(account, MailLogEntry{At: time.Now().UTC(), ID: id, To: shown, Subject: q.Subject, Status: "refused", Detail: why})
+		m.h.logf("mail from %s refused: %s", account, why)
+	}
+	// the account writes its spool itself: an entry need not come from
+	// sendmail, which refuses more recipients
+	if len(q.To) > MaxRecipients {
+		refuse(fmt.Sprintf("the message has %d recipients, at most %d are allowed", len(q.To), MaxRecipients))
+		return
+	}
 	if !q.NextTry.IsZero() && time.Now().Before(q.NextTry) {
 		return
 	}
 	if (pass == passNew && q.Tries > 0) || (pass == passRetry && q.Tries == 0) {
 		return // the other pass of work
+	}
+	if budget.limit > 0 && len(q.To) > budget.room {
+		if len(q.To) > budget.limit {
+			refuse(fmt.Sprintf("the message has %d recipients, more than the account may send in an hour (%d)", len(q.To), budget.limit))
+		}
+		return // waits until the hour has room for all its recipients
 	}
 	msg, err := m.h.Sys.ReadAccountFile(emlFile, MaxMessage)
 	if err != nil {
@@ -487,61 +518,74 @@ func (m *mailer) deliverPass(ctx context.Context, relay RelayConfig, account, di
 		_ = m.h.Sys.Remove(emlFile)
 		m.h.recordMail(account, e)
 	}
-	count := func() {
+	// every recipient counts against the hourly limit
+	count := func(n int) {
+		now := time.Now()
 		m.mu.Lock()
-		m.sent[account] = append(m.sent[account], time.Now())
+		for range n {
+			m.sent[account] = append(m.sent[account], now)
+		}
 		m.mu.Unlock()
+	}
+	if !known {
+		// found on h1: right after the update the queued messages were
+		// refused because the panel had not sent the domains yet
+		if time.Since(q.At) < 48*time.Hour {
+			q.NextTry = time.Now().Add(time.Minute)
+			q.LastErr = "waiting for the domains of the account from the panel"
+			nb, _ := json.Marshal(q)
+			m.h.rewriteEnvelope(dir, envFile, nb)
+			return
+		}
+	}
+	// Every route checks the sender and completes the message, with the
+	// domain's hz1 DKIM key: also through EmailZit's relay (EmailZit signs
+	// only its own mail domains, and a domain that is only a website here
+	// would leave unsigned, INTEGRATION.md 7) and, since 0.15, through the
+	// administrator's smarthost (before, the smarthost got the message as
+	// written: any From, unsigned).
+	p := prepare(account, ma, q, msg, true, time.Now())
+	entry.From = p.Header
+	if p.Refusal != "" {
+		entry.Status, entry.Detail = "refused", p.Refusal
+		done(entry)
+		m.h.logf("mail from %s refused: %s", account, p.Refusal)
+		return
 	}
 	var res rcptResult
 	switch mode {
 	case "relay":
-		err = sendVia(ctx, relay, account, "", q, stripBcc(msg))
+		// the envelope sender: <account>@<the relay's sender domain> when
+		// the administrator set one (smarthosts often take only their own
+		// domains), else the checked sender
+		from := p.From
+		if relay.Domain != "" {
+			from = account + "@" + relay.Domain
+		}
+		err = sendVia(ctx, relay, from, q, p.Msg)
 		m.h.relayState("smarthost", err)
 		res = wholeResult(q.To, err)
 		if err == nil {
 			res.Host = relay.Host
 		}
+	case "emailzit":
+		err = sendVia(ctx, relay, p.From, q, p.Msg)
+		m.h.relayState(relay.ID, err)
+		res = wholeResult(q.To, err)
+		if err == nil {
+			res.Host = relay.Host
+		}
 	default:
-		if !known {
-			// found on h1: right after the update the queued messages were
-			// refused because the panel had not sent the domains yet
-			if time.Since(q.At) < 48*time.Hour {
-				q.NextTry = time.Now().Add(time.Minute)
-				q.LastErr = "waiting for the domains of the account from the panel"
-				nb, _ := json.Marshal(q)
-				m.h.rewriteEnvelope(dir, envFile, nb)
-				return
-			}
-		}
-		// signed with the domain's hz1 key also through EmailZit's relay:
-		// EmailZit signs only its own mail domains, and a domain that is only
-		// a website here would leave unsigned (EmailZit, INTEGRATION.md 7)
-		p := prepare(account, ma, q, msg, true, time.Now())
-		entry.From = p.Header
-		if p.Refusal != "" {
-			entry.Status, entry.Detail = "refused", p.Refusal
-			done(entry)
-			m.h.logf("mail from %s refused: %s", account, p.Refusal)
-			return
-		}
-		if mode == "emailzit" {
-			err = sendVia(ctx, relay, account, p.From, q, p.Msg)
-			m.h.relayState(relay.ID, err)
-			res = wholeResult(q.To, err)
-			if err == nil {
-				res.Host = relay.Host
-			}
-		} else {
-			res = deliverDirect(ctx, helloName(relay.Helo), p.From, q.To, p.Msg)
-		}
+		res = deliverDirect(ctx, helloName(relay.Helo), p.From, q.To, p.Msg)
 	}
-	// every try counts against the hourly limit, also one that was deferred
-	// or refused: retries to unreachable servers cost time too. A try in
-	// which no server was asked at all (its time ran out first) does not
-	// count and is no try of the message.
-	tried := len(res.Sent)+len(res.Bounced)+len(res.Deferred) > 0
+	// every try counts against the hourly limit, each recipient once, also
+	// one that was deferred or refused: retries to unreachable servers cost
+	// time too. A try in which no server was asked at all (its time ran out
+	// first) does not count and is no try of the message.
+	n := len(res.Sent) + len(res.Bounced) + len(res.Deferred)
+	tried := n > 0
 	if tried {
-		count()
+		count(n)
 	}
 	if len(res.Sent) > 0 {
 		e := entry
@@ -652,11 +696,10 @@ func relayTLS(relay RelayConfig) *tls.Config {
 	return cfg
 }
 
-// sendVia hands a message to a relay with a login: the administrator's
-// SMTP server (from empty: the envelope sender is <account>@<relay
-// domain>, as before) or EmailZit's relay (from = the prepared sender on
-// the From domain; the message is complete already).
-func sendVia(ctx context.Context, relay RelayConfig, account, from string, q queued, msg []byte) error {
+// sendVia hands a prepared message (prepare: sender checked, headers
+// completed, signed) to a relay with a login: the administrator's SMTP
+// server or EmailZit's relay; from is the envelope sender.
+func sendVia(ctx context.Context, relay RelayConfig, from string, q queued, msg []byte) error {
 	addr := net.JoinHostPort(relay.Host, strconv.Itoa(relay.Port))
 	d := net.Dialer{Timeout: 20 * time.Second}
 	var conn net.Conn
@@ -689,14 +732,6 @@ func sendVia(ctx context.Context, relay RelayConfig, account, from string, q que
 			return &setupError{"sign-in", err}
 		}
 	}
-	head := ""
-	if from == "" {
-		from = account + "@" + relay.Domain
-		if relay.Domain == "" {
-			from = account + "@localhost"
-		}
-		head = "X-HostZit-Account: " + account + "\r\n"
-	}
 	if err := c.Mail(from); err != nil {
 		return err
 	}
@@ -710,9 +745,6 @@ func sendVia(ctx context.Context, relay RelayConfig, account, from string, q que
 	}
 	w, err := c.Data()
 	if err != nil {
-		return err
-	}
-	if _, err := w.Write([]byte(head)); err != nil {
 		return err
 	}
 	if _, err := w.Write(msg); err != nil {

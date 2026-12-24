@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"time"
@@ -137,7 +138,12 @@ func (s *Server) handleBruteSave(w http.ResponseWriter, r *http.Request) {
 // handleBruteUnblock lifts a block of the panels or of fail2ban.
 func (s *Server) handleBruteUnblock(w http.ResponseWriter, r *http.Request) {
 	ip := strings.TrimSpace(r.FormValue("ip"))
-	if _, ok := netacl.AddrOf(ip); !ok {
+	_, isAddr := netacl.AddrOf(ip)
+	// the panels block an IPv6 address as its /64 (since 0.15)
+	if p, err := netip.ParsePrefix(ip); err == nil && r.FormValue("source") == "panels" && p.Addr().Is6() && p.Bits() == 64 && p == p.Masked() {
+		isAddr = true
+	}
+	if !isAddr {
 		s.redirectErr(w, r, "/settings/bruteforce", "Not an IP address.")
 		return
 	}

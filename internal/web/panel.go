@@ -33,12 +33,19 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) *store.Customer {
 // ---- single sign-on
 
 // handleSSO signs in with a one-time link from the billing system or the
-// admin panel ("log in as").
+// admin panel ("log in as"). A wrong link counts only toward the small
+// limit of token addresses (tokenLimiter), never toward the sign-in block.
+// The link usually comes from another site, so the way on is bouncePage: a
+// redirect would not carry the new strict session cookie.
 func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
+	if s.tokenLimited(r, tokenSSO) {
+		s.bounceErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
+		return
+	}
 	u, by, err := s.store.UseSSOLink(r.Context(), r.PathValue("token"))
 	if err != nil || !u.IsCustomer() {
-		s.guard.fail(r.Context(), clientIP(r), "", "sso link")
-		s.redirectErr(w, r, "/login", "The sign-in link is invalid or expired.")
+		s.tokenFailed(r, tokenSSO)
+		s.bounceErr(w, r, "/login", "The sign-in link is invalid or expired.")
 		return
 	}
 	sec := s.security(r.Context())
@@ -58,7 +65,8 @@ func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, r, tok, life)
 	_ = s.store.MarkLogin(r.Context(), u.ID)
 	s.auditAs(r, u.Username, "login.sso", "user:"+u.Username, "signed in with a one-time link from %s", by)
-	http.Redirect(w, r, safeNext(r.URL.Query().Get("next")), http.StatusSeeOther) // #nosec G710 -- safeNext keeps only local paths
+	lang := s.lang(r, u)
+	s.bouncePage(w, lang, safeNext(r.URL.Query().Get("next")), translate(lang, "Signing you in …"))
 }
 
 // ---- home
@@ -722,7 +730,7 @@ func (s *Server) handleAccount2FA(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), 0)
 		if !ok {
-			s.guard.fail(r.Context(), clientIP(r), u.Username, "second factor setup")
+			s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "second factor setup")
 			p.Error = p.T("The code is wrong. Check that the time of your phone is correct and try again.")
 			s.render(w, r, http.StatusBadRequest, "enroll2", p)
 			return
@@ -745,9 +753,17 @@ func (s *Server) handleAccount2FAOff(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/account", "Two-factor sign-in is required on this server.")
 		return
 	}
-	if _, err := s.store.CheckPassword(r.Context(), u.Username, r.FormValue("current")); err != nil {
-		s.guard.fail(r.Context(), clientIP(r), u.Username, "2fa off")
+	// blocked or throttled: refused before the password is checked
+	if s.guardBlocked(r, u) {
+		s.redirectErr(w, r, "/account", errStepUpBlocked.Error())
+		return
+	}
+	if err := s.verifyOwnPassword(r, u, r.FormValue("current")); errors.Is(err, errWrongPassword) {
+		s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "2fa off")
 		s.redirectErr(w, r, "/account", "The current password is wrong.")
+		return
+	} else if err != nil {
+		s.redirectErr(w, r, "/account", err.Error())
 		return
 	}
 	if err := s.store.ResetTwoFactor(r.Context(), u.ID); err != nil {

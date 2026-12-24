@@ -102,6 +102,9 @@ type Server struct {
 	connectGuard connectGuard
 	// connectPending keeps the checked CONNECT requests of open pages
 	connectPending connectPending
+	// tokenFails counts failed one-time links, company sign-in callbacks
+	// and OpenID client authentications (never the sign-in block)
+	tokenFails tokenLimiter
 }
 
 // New creates the server.
@@ -112,6 +115,7 @@ func New(ctx context.Context, st *store.Store, h Helper, log *slog.Logger) (*Ser
 	}
 	s := &Server{store: st, help: h, log: log, tmpl: t, now: time.Now, Version: "dev", ACMEChallengeDir: hosting.ACMEChallengeDir}
 	s.connectGuard.now = func() time.Time { return s.now() }
+	s.tokenFails.now = func() time.Time { return s.now() }
 	s.guard = newLoginGuard(st, func() time.Time { return s.now() })
 	n, err := s.Network(ctx)
 	if err != nil {

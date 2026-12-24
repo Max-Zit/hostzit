@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -83,7 +84,15 @@ func TestCompanySignIn(t *testing.T) {
 		f.mu.Lock()
 		f.nonce, f.email = lu.Query().Get("nonce"), email
 		f.mu.Unlock()
-		_, _, loc = c.get("/login/oidc/callback?state=" + url.QueryEscape(lu.Query().Get("state")) + "&code=abc")
+		st, body, loc := c.get("/login/oidc/callback?state=" + url.QueryEscape(lu.Query().Get("state")) + "&code=abc")
+		if st == http.StatusOK {
+			// signed in: the bounce page goes on from this site (strict cookie)
+			m := metaRefresh.FindStringSubmatch(body)
+			if m == nil {
+				t.Fatalf("callback page without refresh: %s", body)
+			}
+			loc = html.UnescapeString(m[1])
+		}
 		return c, loc
 	}
 	c, loc := signIn("boss@corp.test")
@@ -144,7 +153,7 @@ func TestCompanySignIn(t *testing.T) {
 	// a forged state is refused
 	c2 := e.client(e.admin.URL)
 	_, _, _ = c2.get("/login/oidc")
-	if _, _, loc := c2.get("/login/oidc/callback?state=forged&code=abc"); !strings.HasPrefix(loc, "/login") {
+	if st, body, _ := c2.get("/login/oidc/callback?state=forged&code=abc"); st != http.StatusOK || !strings.Contains(body, `content="0;url=/login"`) {
 		t.Fatal("forged state accepted")
 	}
 }
