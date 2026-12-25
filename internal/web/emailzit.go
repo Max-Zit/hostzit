@@ -802,7 +802,7 @@ func (s *Server) handleEmailZitPair(w http.ResponseWriter, r *http.Request) {
 				s.audit(r, "login.unblock", "ip:"+k, "block lifted by the pairing with EmailZit %s", l.URL)
 			}
 		}
-		s.guard.success(a, "", "")
+		s.guard.clearIP(a)
 	}
 	// step 2: EmailZit gets HostZit's token (the link exists already, so
 	// the DNS it publishes right away is accepted)

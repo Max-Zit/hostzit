@@ -764,13 +764,24 @@ func (g *loginGuard) sweep(since time.Time) {
 	}
 }
 
+// success clears the failures of the user who just signed in or confirmed
+// (D9: not those of the address: one sign-in of one's own account between
+// guesses at other accounts must not reset the address's count).
 func (g *loginGuard) success(ip, panel, username string) {
+	if username == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.users, userKey(panel, username))
+}
+
+// clearIP forgets the failures of an address that proved itself another
+// way (the addresses of a freshly paired EmailZit).
+func (g *loginGuard) clearIP(ip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.ips, guardKey(ip))
-	if username != "" {
-		delete(g.users, userKey(panel, username))
-	}
 }
 
 // urlPath returns the path and query of a same-site URL (the Referer).

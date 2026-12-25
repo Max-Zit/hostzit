@@ -263,3 +263,23 @@ func TestActingSessionFollowsStaffUser(t *testing.T) {
 	d.get("/sso/" + tok)
 	closed(d, "link without a staff user")
 }
+
+// D9: a correct sign-in clears only that user's failures: guesses at other
+// names from the same address keep counting.
+func TestSuccessKeepsAddressFailures(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	g := e.srv.guard
+	ip := "198.51.100.9"
+	for i := range DefaultSecurity.MaxAttempts - 1 {
+		g.fail(ctx, ip, PanelCustomer, "victim"+itoa(int64(i)), "password")
+	}
+	g.success(ip, PanelCustomer, "me")
+	if !g.blocked(ctx, ip).IsZero() {
+		t.Fatal("blocked too early")
+	}
+	g.fail(ctx, ip, PanelCustomer, "victim9", "password")
+	if g.blocked(ctx, ip).IsZero() {
+		t.Fatal("the own sign-in reset the address's count")
+	}
+}
