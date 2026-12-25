@@ -177,7 +177,9 @@ func RestartStalePHP(ctx context.Context, logf *os.File) {
 		if err != nil || !strings.HasSuffix(exe, " (deleted)") {
 			continue
 		}
-		_ = exec.CommandContext(ctx, "systemctl", "restart", f[0]).Run() // #nosec G204 -- unit name from systemd
+		// --no-block: one master whose start hangs (a FIFO as its log, D26)
+		// does not hold up the others
+		_ = exec.CommandContext(ctx, "systemctl", "restart", "--no-block", f[0]).Run() // #nosec G204 -- unit name from systemd
 		if logf != nil {
 			_, _ = logf.WriteString("restarted " + f[0] + " (PHP was updated)\n")
 		}

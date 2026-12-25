@@ -171,12 +171,14 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 		return nil, err
 	}
 	want := map[string]bool{}
+	fpmVer := map[string]string{} // unit → PHP version
 	for _, v := range a.PHPVersions {
 		if !h.Sys.Exists("/usr/sbin/php-fpm" + v) {
 			return nil, userErr("PHP " + v + " is not installed on this server")
 		}
 		u := hosting.FPMUnitName(a.Name, v)
 		want[u] = true
+		fpmVer[u] = v
 		if files[systemdDir+u], err = hosting.FPMUnit(a, v); err != nil {
 			return nil, err
 		}
@@ -227,6 +229,10 @@ func (h *Helper) accountApply(ctx context.Context, a hosting.Account) (any, erro
 		// several saves in a row (found by the 0.9.3 scans) hit systemd's
 		// start limit and left the account without PHP: forget the count
 		_ = h.systemctl(ctx, "reset-failed", u)
+		// D26: no FIFO or link as the master's log (fpmlog.go)
+		if fixed, err := h.fpmLogReady(a.Name, uid, fpmVer[u]); fixed || err != nil {
+			h.logf("account %s: PHP-FPM log of %s replaced=%v err=%v", a.Name, u, fixed, err)
+		}
 		if err := h.systemctl(ctx, "restart", u); err != nil {
 			return nil, err
 		}

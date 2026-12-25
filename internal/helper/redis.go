@@ -44,7 +44,9 @@ func (h *Helper) applyRedis(ctx context.Context, a hosting.Account) error {
 			_ = h.phpScanDir(a, v)
 			_ = h.systemctl(ctx, "disable", "--now", "php"+v+"-fpm.service")
 			if !a.Suspended {
-				_ = h.systemctl(ctx, "restart", hosting.FPMUnitName(a.Name, v))
+				// --no-block: the result is not used, and a start that hangs
+				// (D26) must not hold the configuration lock
+				_ = h.systemctl(ctx, "restart", "--no-block", hosting.FPMUnitName(a.Name, v))
 			}
 		}
 	}
