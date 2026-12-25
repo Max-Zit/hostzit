@@ -267,6 +267,22 @@ func (s *Server) handleSigninAuthorize(w http.ResponseWriter, r *http.Request) {
 	})).ServeHTTP(w, r)
 }
 
+// sessionAMR is the amr claim (RFC 8176) for a customer session: "pwd",
+// and "otp" only when this sign-in passed a second factor that existed
+// before it (MFAPassed). Having an authenticator now proves nothing: a
+// password-only session may just have set one up, and a client such as
+// EmailZit skips its own code for "otp". "Log in as" and one-time links
+// claim nothing: the customer gave neither password nor code.
+func sessionAMR(x *store.Session) []string {
+	switch {
+	case x == nil || x.ActingAdmin != "" || x.SSO:
+		return []string{}
+	case x.MFAPassed:
+		return []string{"pwd", "otp"}
+	}
+	return []string{"pwd"}
+}
+
 // signinGrant gives a signed-in customer the code, or tells EmailZit why not.
 func (s *Server) signinGrant(w http.ResponseWriter, r *http.Request, l EmailZitLink, back func(url.Values)) {
 	ctx := r.Context()
@@ -286,21 +302,13 @@ func (s *Server) signinGrant(w http.ResponseWriter, r *http.Request, l EmailZitL
 		back(url.Values{"error": {"access_denied"}, "error_description": {"not_served"}})
 		return
 	}
-	amr := []string{"pwd"}
-	if u.TOTPEnabled {
-		amr = append(amr, "otp")
-	}
+	amr := sessionAMR(sessionFrom(r))
 	authTime := time.Now()
 	g := &signinGrant{link: l.ID, redirect: signinRedirect(l), challenge: r.URL.Query().Get("code_challenge"), nonce: r.URL.Query().Get("nonce"),
 		customer: c.UUID, lang: s.lang(r, u)}
 	if x := sessionFrom(r); x != nil {
 		if !x.CreatedAt.IsZero() {
 			authTime = x.CreatedAt
-		}
-		if x.ActingAdmin != "" || x.SSO {
-			// "log in as" or a one-time link: the customer gave neither a
-			// password nor a code, so no method is claimed
-			amr = []string{}
 		}
 		g.actingAdmin = x.ActingAdmin
 	}

@@ -1,0 +1,205 @@
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/max-zit/hostzit/internal/auth"
+	"github.com/max-zit/hostzit/internal/store"
+)
+
+// signinLab is a server with one customer "shop" (password shopPW) and
+// the old OIDC client of EmailZit set up, 2FA asked as in production.
+type signinLab struct {
+	e        *env
+	a        *client
+	cust     *store.Customer
+	secret   string
+	redirect string
+}
+
+const shopPW = "shop password 123"
+
+func newSigninLab(t *testing.T) *signinLab {
+	e := newEnv(t)
+	a := e.setupAdmin()
+	ctx := context.Background()
+	a.ok("/settings/hosting", url.Values{"mode": {"shared"}, "server_name": {"host1.hostzit.test"}, "ipv4": {"192.0.2.10"}, "nameservers": {"ns1.hostzit.test\nns2.hostzit.test"},
+		"default_php": {"8.4"}, "grace_days": {"14"}, "spf": {"v=spf1 a mx ~all"}})
+	a.ok("/packages/new", url.Values{"name": {"P"}, "slug": {"p"}, "max_sites": {"3"}, "max_dbs": {"3"}, "max_zones": {"3"}, "disk_mb": {"1000"}, "inodes": {"0"},
+		"cpu_percent": {"100"}, "memory_mb": {"512"}, "processes": {"50"}, "io_weight": {"100"}, "php_workers": {"2"}, "php_memory_mb": {"128"}, "upload_mb": {"16"}})
+	a.ok("/customers/new", url.Values{"username": {"shop"}, "package": {"1"}, "domain": {"shop.example.com"}, "password": {shopPW}, "email": {"s@example.com"}})
+	cust, err := e.st.CustomerByRef(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &signinLab{e: e, a: a, cust: cust, redirect: "https://mail.example.com:8444/sso/oidc/callback"}
+	_, _, loc := a.post("/settings/emailzit/sso", url.Values{"redirect_uri": {l.redirect}})
+	l.secret = regexp.MustCompile(`hzc_[A-Za-z0-9_-]+`).FindString(a.page(loc))
+	if l.secret == "" {
+		t.Fatal("no client secret")
+	}
+	e.srv.DevNo2FA = false
+	return l
+}
+
+// amr runs the old OIDC provider for the session of c and returns the amr
+// claim of userinfo; ok is false when the provider refused.
+func (l *signinLab) amr(t *testing.T, c *client) ([]string, bool) {
+	t.Helper()
+	verifier := "a-long-verifier-of-pkce-0123456789-0123456789-xyz"
+	sum := sha256.Sum256([]byte(verifier))
+	authURL := "/oidc/authorize?" + url.Values{"response_type": {"code"}, "client_id": {"emailzit"}, "redirect_uri": {l.redirect}, "scope": {"openid"},
+		"state": {"st-1"}, "nonce": {"n-1"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode()
+	st, _, loc := c.get(authURL)
+	u, _ := url.Parse(loc)
+	code := u.Query().Get("code")
+	if st != http.StatusSeeOther || code == "" {
+		return nil, false
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {l.redirect}, "code_verifier": {verifier}}
+	req, _ := http.NewRequest(http.MethodPost, l.e.panel.URL+"/oidc/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("emailzit", l.secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	at, _ := out["access_token"].(string)
+	if resp.StatusCode != http.StatusOK || at == "" {
+		return nil, false
+	}
+	return l.userinfoAMR(t, at)
+}
+
+func (l *signinLab) userinfoAMR(t *testing.T, at string) ([]string, bool) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, l.e.panel.URL+"/oidc/userinfo", nil)
+	req.Header.Set("Authorization", "Bearer "+at)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var ui struct {
+		AMR []string `json:"amr"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&ui)
+	return ui.AMR, resp.StatusCode == http.StatusOK
+}
+
+func (l *signinLab) totp(t *testing.T, at time.Time) string {
+	t.Helper()
+	tf, err := l.e.st.GetTwoFactor(context.Background(), l.cust.UserID)
+	if err != nil || tf.Secret == "" {
+		t.Fatal("no secret", err)
+	}
+	c, _ := auth.TOTPCode(tf.Secret, at.Unix()/30)
+	return c
+}
+
+// D2: a session that only set up a new authenticator claims no "otp"; one
+// that passed the code at sign-in does. Setting it up needs the password
+// and ends the other sessions.
+func TestAMRNeedsPassedSecondFactor(t *testing.T) {
+	l := newSigninLab(t)
+	e := l.e
+	c := e.client(e.panel.URL)
+	c.ok("/login", url.Values{"username": {"shop"}, "password": {shopPW}})
+	other := e.client(e.panel.URL)
+	other.ok("/login", url.Values{"username": {"shop"}, "password": {shopPW}})
+	if amr, ok := l.amr(t, c); !ok || !slices.Equal(amr, []string{"pwd"}) {
+		t.Fatalf("password-only session: %v %v", amr, ok)
+	}
+
+	// set up without the password: refused
+	c.page("/account/2fa")
+	now := time.Now()
+	if st, _, _ := c.post("/account/2fa", url.Values{"code": {l.totp(t, now)}}); st != http.StatusBadRequest {
+		t.Fatalf("set up without the password: %d", st)
+	}
+	if st, _, _ := c.post("/account/2fa", url.Values{"code": {l.totp(t, now)}, "current": {"wrong password 1234"}}); st != http.StatusBadRequest {
+		t.Fatalf("set up with a wrong password: %d", st)
+	}
+	if tf, _ := e.st.GetTwoFactor(context.Background(), l.cust.UserID); tf.Enabled {
+		t.Fatal("enabled without the password")
+	}
+	if st, body, _ := c.post("/account/2fa", url.Values{"code": {l.totp(t, now)}, "current": {shopPW}}); st != http.StatusOK || !strings.Contains(body, `class="codes"`) {
+		t.Fatalf("set up: %d", st)
+	}
+	// the session that set it up: still "pwd" only (the attack of D2)
+	if amr, ok := l.amr(t, c); !ok || !slices.Equal(amr, []string{"pwd"}) {
+		t.Fatalf("session that just set up the authenticator: %v %v", amr, ok)
+	}
+	// the other session was ended
+	if st, _, loc := other.get("/"); st != http.StatusSeeOther || !strings.HasPrefix(loc, "/login") {
+		t.Fatalf("other session still open: %d %s", st, loc)
+	}
+
+	// a new sign-in with the code: "otp"
+	d := e.client(e.panel.URL)
+	if _, _, loc := d.post("/login", url.Values{"username": {"shop"}, "password": {shopPW}}); !strings.HasPrefix(loc, "/login/2fa") {
+		t.Fatalf("no code asked: %s", loc)
+	}
+	d.ok("/login/2fa", url.Values{"code": {l.totp(t, now.Add(30*time.Second))}})
+	if amr, ok := l.amr(t, d); !ok || !slices.Equal(amr, []string{"pwd", "otp"}) {
+		t.Fatalf("session that passed the code: %v %v", amr, ok)
+	}
+
+	// the set-up at sign-in (/login/enroll, 2FA required): no "otp"
+	// either, and the sessions from before end
+	ctx := context.Background()
+	if err := e.st.ResetTwoFactor(ctx, l.cust.UserID); err != nil {
+		t.Fatal(err)
+	}
+	old := e.client(e.panel.URL)
+	old.ok("/login", url.Values{"username": {"shop"}, "password": {shopPW}})
+	sec := DefaultSecurity
+	sec.Customer2FA = true
+	if err := e.st.SetSetting(ctx, settingSecurity, sec); err != nil {
+		t.Fatal(err)
+	}
+	f := e.client(e.panel.URL)
+	if _, _, loc := f.post("/login", url.Values{"username": {"shop"}, "password": {shopPW}}); !strings.HasPrefix(loc, "/login/enroll") {
+		t.Fatalf("not sent to the set-up: %s", loc)
+	}
+	f.page("/login/enroll")
+	if st, body, _ := f.post("/login/enroll", url.Values{"code": {l.totp(t, time.Now())}}); st != http.StatusOK || !strings.Contains(body, `class="codes"`) {
+		t.Fatalf("enroll: %d", st)
+	}
+	if amr, ok := l.amr(t, f); !ok || !slices.Equal(amr, []string{"pwd"}) {
+		t.Fatalf("session made by /login/enroll: %v %v", amr, ok)
+	}
+	if st, _, loc := old.get("/"); st != http.StatusSeeOther || !strings.HasPrefix(loc, "/login") {
+		t.Fatalf("session from before the set-up still open: %d %s", st, loc)
+	}
+}
+
+func TestSessionAMR(t *testing.T) {
+	for _, c := range []struct {
+		x    *store.Session
+		want []string
+	}{
+		{nil, []string{}},
+		{&store.Session{}, []string{"pwd"}},
+		{&store.Session{MFAPassed: true}, []string{"pwd", "otp"}},
+		{&store.Session{MFAPassed: true, SSO: true}, []string{}},
+		{&store.Session{MFAPassed: true, ActingAdmin: "root1"}, []string{}},
+	} {
+		if got := sessionAMR(c.x); !slices.Equal(got, c.want) {
+			t.Errorf("%+v: %v, want %v", c.x, got, c.want)
+		}
+	}
+}

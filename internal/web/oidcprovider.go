@@ -248,22 +248,16 @@ func (s *Server) handleOIDCAuthorize(w http.ResponseWriter, r *http.Request) {
 		back(url.Values{"error": {"access_denied"}})
 		return
 	}
-	amr := []string{"pwd"}
-	if u.TOTPEnabled {
-		amr = append(amr, "otp")
-	}
+	// "otp" only when this sign-in passed an existing second factor; "log
+	// in as" and one-time links claim nothing (sessionAMR): a client must
+	// not skip its own second factor
+	x := sessionFrom(r)
+	amr := sessionAMR(x)
 	// auth_time: when this session was signed in (a session that needed
 	// the second factor is a new one from then on), not this request
 	authTime := time.Now()
-	x := sessionFrom(r)
 	if x != nil && !x.CreatedAt.IsZero() {
 		authTime = x.CreatedAt
-	}
-	if x != nil && (x.ActingAdmin != "" || x.SSO) {
-		// "log in as" or a one-time link of the billing system: the
-		// customer gave neither password nor code, so no method is claimed
-		// (a client must not skip its own second factor)
-		amr = []string{}
 	}
 	code := auth.RandomToken(32)
 	idp.put(idp.codes, code, &oidcGrant{client: cl.ID, redirect: cl.RedirectURI, challenge: q.Get("code_challenge"), nonce: q.Get("nonce"), userID: u.ID,

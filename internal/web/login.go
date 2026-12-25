@@ -423,6 +423,9 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusUnauthorized, "login2fa", p)
 		return
 	}
+	// the factor existed before this sign-in: only now may the sign-in
+	// providers claim amr "otp" for the session
+	x.MFAPassed = true
 	if s.finishLogin(w, r, x, u, how) {
 		http.Redirect(w, r, d.Next, http.StatusSeeOther)
 	}
@@ -487,6 +490,15 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u.Username, "2fa.enable", "user:"+u.Username, "authenticator app set up")
+	// a new authenticator proves only the password, so the session is not
+	// marked as having passed a second factor (D2), and every other
+	// session of the user ends: from now on they need the code
+	if n, err := s.store.EndOtherSessions(r.Context(), u.ID, x.Hash); err != nil {
+		s.serverError(w, r, err)
+		return
+	} else if n > 0 {
+		s.auditAs(r, u.Username, "account.signout", "user:"+u.Username, "signed out %d other sessions (authenticator app set up)", n)
+	}
 	if !s.finishLogin(w, r, x, u, "new authenticator") {
 		return
 	}

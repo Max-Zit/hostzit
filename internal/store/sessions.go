@@ -33,6 +33,10 @@ type Session struct {
 	// Company: made by the company sign-in (OIDC), directly or through the
 	// second factor that followed it.
 	Company bool
+	// MFAPassed: a second factor that existed before was checked at this
+	// sign-in (not the set-up of a new one). Only then do the sign-in
+	// providers claim amr "otp".
+	MFAPassed bool
 }
 
 // CreateSession starts a session and returns the cookie value.
@@ -79,8 +83,8 @@ func (s *Store) SessionByToken(ctx context.Context, tok string, idle time.Durati
 		return nil, ErrNotFound
 	}
 	x := &Session{Hash: auth.HashToken("session", tok)}
-	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, sso, company FROM sessions WHERE token_hash=$1`, x.Hash).
-		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.SSO, &x.Company)
+	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, sso, company, mfa_passed FROM sessions WHERE token_hash=$1`, x.Hash).
+		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.SSO, &x.Company, &x.MFAPassed)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -105,14 +109,15 @@ func (s *Store) TouchSession(ctx context.Context, x *Session) error {
 
 // PromoteSession turns a second-factor-pending sign-in into a full session
 // under a NEW token (the pre-auth token must not become a session token).
-// The company sign-in mark (x.Company) goes with it.
+// The company sign-in mark (x.Company) and the second-factor mark
+// (x.MFAPassed) go with it.
 func (s *Store) PromoteSession(ctx context.Context, x *Session, life time.Duration) (string, error) {
 	if err := s.DeleteSession(ctx, x.Hash); err != nil {
 		return "", err
 	}
 	tok, n, err := s.CreateSession(ctx, x.UserID, StageFull, life, x.IP, x.UserAgent)
-	if err == nil && x.Company {
-		err = s.MarkSessionCompany(ctx, n)
+	if err == nil && (x.Company || x.MFAPassed) {
+		_, err = s.db.Exec(ctx, `UPDATE sessions SET company=$2, mfa_passed=$3 WHERE token_hash=$1`, n.Hash, x.Company, x.MFAPassed)
 	}
 	return tok, err
 }
@@ -124,6 +129,13 @@ func (s *Store) MarkSessionCompany(ctx context.Context, x *Session) error {
 		x.Company = true
 	}
 	return err
+}
+
+// EndOtherSessions signs a user out everywhere but in the session keep
+// (a hash, or "" for all) and returns how many sessions ended.
+func (s *Store) EndOtherSessions(ctx context.Context, userID int64, keep string) (int64, error) {
+	tag, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`, userID, keep)
+	return tag.RowsAffected(), err
 }
 
 // DeleteSession signs a session out.

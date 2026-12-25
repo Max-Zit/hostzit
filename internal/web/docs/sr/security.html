@@ -28,6 +28,7 @@
 <ul>
   <li>Root poslovi samo kroz <b>hostzit-helper</b>, sa fiksnim spiskom proverenih operacija; konfiguracija se piše iz šablona, nikad iz teksta korisnika.</li>
   <li>Prijava u dva koraka (obavezna za administratore), uloge, blokiranje posle neuspelih prijava, dozvoljene mreže za admin panel, prijava preko kompanijskog naloga (OpenID Connect).</li>
+  <li>Podešavanje aplikacije za autentifikaciju u korisničkom panelu (Moj nalog → Prijava u dva koraka) traži trenutnu lozinku i odjavljuje korisnika svuda drugde. Prijava za EmailZit (i stari OpenID Connect provajder) navodi metod <code>otp</code> samo za sesiju koja je prošla kod aplikacije koja je već postojala pri toj prijavi; sesija koja ju je tek podesila navodi samo <code>pwd</code> do sledeće prijave, pa EmailZit tada traži svoj kod.</li>
   <li><a href="/audit">Audit log</a> sa lancem hash-eva, tajne šifrovane na disku, potpisana ažuriranja, odobrenje u četiri oka.</li>
 </ul>
 

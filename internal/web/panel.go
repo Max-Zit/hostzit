@@ -738,6 +738,32 @@ func (s *Server) handleAccount2FA(w http.ResponseWriter, r *http.Request) {
 	d.Secret = tf.Secret
 	d.QR, _ = auth.QRFor(auth.TOTPURI(tf.Secret, u.Username))
 	if r.Method == http.MethodPost {
+		x := sessionFrom(r)
+		if x == nil || x.ActingAdmin != "" {
+			// an administrator working in the customer panel does not set
+			// up the customer's authenticator
+			s.forbidden(w, r)
+			return
+		}
+		// D2: the current password first, so an open browser alone (a
+		// stolen session cookie) cannot tie the account to someone
+		// else's authenticator; blocked or throttled: refused before the
+		// password is checked
+		if s.guardBlocked(r, u) {
+			p.Error = p.T(errStepUpBlocked.Error())
+			s.render(w, r, http.StatusTooManyRequests, "enroll2", p)
+			return
+		}
+		if err := s.verifyOwnPassword(r, u, r.FormValue("current")); errors.Is(err, errWrongPassword) {
+			s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "second factor setup")
+			p.Error = p.T("The current password is wrong.")
+			s.render(w, r, http.StatusBadRequest, "enroll2", p)
+			return
+		} else if err != nil {
+			p.Error = p.T(err.Error())
+			s.render(w, r, s.refusalStatus(w, err), "enroll2", p)
+			return
+		}
 		step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), 0)
 		if !ok {
 			s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "second factor setup")
@@ -750,7 +776,15 @@ func (s *Server) handleAccount2FA(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
-		s.audit(r, "2fa.enable", "user:"+u.Username, "authenticator app set up")
+		// this session set the factor up; it did not pass it, so it is not
+		// marked (D2: no amr "otp" until the next sign-in with the code).
+		// Every other session ends: from now on they need the code.
+		n, err := s.store.EndOtherSessions(r.Context(), u.ID, x.Hash)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		s.audit(r, "2fa.enable", "user:"+u.Username, "authenticator app set up; %d other sessions ended", n)
 		s.showAccount(w, r, http.StatusOK, &accountData{Codes: plain}, "")
 		return
 	}
