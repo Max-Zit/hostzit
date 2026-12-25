@@ -2,6 +2,7 @@ package helper
 
 import (
 	"context"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +55,31 @@ func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 		changed = append(changed, u)
 		return h.Sys.WriteFile(systemdDir+u, []byte(text), 0o644, 0, 0)
 	}
+	// the applications' own variables: a root-only file per application
+	// (written before its unit names it); a changed file restarts the
+	// application like a changed unit
+	wantEnv := map[string]bool{}
+	for _, app := range a.Apps {
+		env, err := hosting.AppEnvFile(app)
+		if err != nil {
+			return userErr(err.Error())
+		}
+		if env == "" {
+			continue
+		}
+		p := hosting.AppEnvPath(a.Name, app.Name)
+		wantEnv[path.Base(p)] = true
+		if old, err := h.Sys.ReadFile(p); err == nil && string(old) == env {
+			continue
+		}
+		if err := h.Sys.Mkdir(hosting.AppEnvDir, 0o700, 0, 0); err != nil {
+			return err
+		}
+		if err := h.Sys.WriteFile(p, []byte(env), 0o600, 0, 0); err != nil {
+			return err
+		}
+		changed = append(changed, hosting.AppUnitName(a.Name, app.Name))
+	}
 	for _, app := range a.Apps {
 		text, err := hosting.AppUnit(a, app)
 		if err != nil {
@@ -84,6 +110,7 @@ func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 			reload = true
 		}
 	}
+	h.removeAppEnvFiles(a.Name, wantEnv)
 	if reload {
 		if err := h.systemctl(ctx, "daemon-reload"); err != nil {
 			return err
@@ -123,6 +150,19 @@ func (h *Helper) applyApps(ctx context.Context, a hosting.Account) error {
 		}
 	}
 	return nil
+}
+
+// removeAppEnvFiles removes the environment files of the account's
+// applications that are not in keep (base names): removed applications,
+// applications without variables, a deleted account (keep nil).
+func (h *Helper) removeAppEnvFiles(account string, keep map[string]bool) {
+	ents, _ := h.Sys.ReadDir(hosting.AppEnvDir)
+	for _, e := range ents {
+		n := e.Name()
+		if strings.HasPrefix(n, "hz-app-"+account+"-") && strings.HasSuffix(n, ".env") && !keep[n] {
+			_ = h.Sys.Remove(hosting.AppEnvDir + "/" + n)
+		}
+	}
 }
 
 // isAppUnit tells an application unit of the account (hz-app-<account>-<app>.service).

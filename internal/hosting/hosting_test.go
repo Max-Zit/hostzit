@@ -419,10 +419,20 @@ func TestApps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(u, "$$a") {
-		t.Error("$ doubled in Environment= (systemd does not expand $ there)")
+	if strings.Contains(u, "DB_PASS") || strings.Contains(u, "p$a") {
+		t.Error("a variable of the application in its world-readable unit")
 	}
-	for _, want := range []string{`ExecStart=/bin/sh -c "exec node server.js --name \"x\""`, `Environment="DB_PASS=p$a\"s%%s"`, "PORT=/.sock/app-api.sock", "WorkingDirectory=/home/shop/apps/api",
+	env, err := AppEnvFile(a.Apps[0])
+	if err != nil || !strings.Contains(env, "\nDB_PASS=\"p\\$a\\\"s%s\"\n") {
+		t.Errorf("env file: %q %v", env, err)
+	}
+	if e, _ := AppEnvFile(App{Name: "x", Kind: "node", Root: "a", Command: "x"}); e != "" {
+		t.Errorf("env file without variables: %q", e)
+	}
+	if _, err := AppEnvFile(App{Name: "x", Kind: "node", Root: "a", Command: "x", Env: map[string]string{"A": "1\nB=2"}}); err == nil {
+		t.Error("a line break in a value was accepted")
+	}
+	for _, want := range []string{`ExecStart=/bin/sh -c "exec node server.js --name \"x\""`, "EnvironmentFile=/etc/hostzit/apps/hz-app-shop-api.env", "PORT=/.sock/app-api.sock", "WorkingDirectory=/home/shop/apps/api",
 		"SocketBindDeny=any", "RootDirectory=/var/lib/hostzit/cages/shop", "NODE_ENV=production"} {
 		if !strings.Contains(u, want) {
 			t.Errorf("missing %q in\n%s", want, u)

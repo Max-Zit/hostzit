@@ -462,6 +462,7 @@ func (h *Helper) accountDelete(ctx context.Context, a accountRef) (any, error) {
 	}
 	_ = h.Sys.RemoveAll(systemdDir + "user-" + strconv.Itoa(uid) + ".slice.d")
 	_ = h.Sys.RemoveAll(hosting.AppProxyDir + "/" + a.Name)
+	h.removeAppEnvFiles(a.Name, nil)
 	_ = h.systemctl(ctx, "daemon-reload")
 	if _, ok := h.lookupID(ctx, "passwd", a.Name); ok {
 		if _, err := h.Sys.Run(ctx, nil, "userdel", a.Name); err != nil {

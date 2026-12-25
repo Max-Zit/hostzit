@@ -146,16 +146,57 @@ func systemdQuote(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(s) + `"`
 }
 
-// envQuote quotes an Environment= assignment. systemd expands %-specifiers
-// there but not $ (a "$$" would reach the application as two dollars).
-func envQuote(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(s) + `"`
+// AppEnvDir holds the environment files of the applications: root's only
+// (0700, the files 0600). The variables (DATABASE_URL, API keys) used to
+// sit in Environment= lines of the unit, which every local user can read
+// in /etc/systemd/system and through systemctl show.
+const AppEnvDir = "/etc/hostzit/apps"
+
+// AppEnvPath is the environment file of an application.
+func AppEnvPath(account, app string) string {
+	return AppEnvDir + "/" + strings.TrimSuffix(AppUnitName(account, app), ".service") + ".env"
+}
+
+// AppEnvFile renders the application's own variables for EnvironmentFile=
+// ("" when it has none). systemd (root) reads the file before the process
+// enters the cage. Each value is double-quoted, and the characters the
+// file's parser treats specially inside double quotes (\ " ` $) get a
+// backslash; it expands no %-specifiers there. A line break would end the
+// value and start a new assignment, so values with one are refused.
+func AppEnvFile(app App) (string, error) {
+	if len(app.Env) == 0 {
+		return "", nil
+	}
+	if err := app.Validate(); err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(app.Env))
+	for k := range app.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("# HostZit (generated, do not edit): variables of application " + app.Name + "\n")
+	for _, k := range keys {
+		v := app.Env[k]
+		if !appEnvRE.MatchString(k) || strings.ContainsAny(v, "\n\r\x00") {
+			return "", fmt.Errorf("invalid environment variable %q", k)
+		}
+		fmt.Fprintf(&b, "%s=%s\n", k, envFileQuote(v))
+	}
+	return b.String(), nil
+}
+
+// envFileQuote quotes a value of an EnvironmentFile= line.
+func envFileQuote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(s) + `"`
 }
 
 // AppUnit renders the application's unit. The command runs through
 // /bin/sh in the folder of the application; the unit counts as started once
 // the socket exists. Only the account itself (AppProxyUnit) connects to it:
-// nginx goes through AppSocketHost.
+// nginx goes through AppSocketHost. The application's own variables are in
+// AppEnvPath (AppEnvFile), never in the unit.
 func AppUnit(a Account, app App) (string, error) {
 	if err := a.Validate(); err != nil {
 		return "", err
@@ -171,13 +212,9 @@ func AppUnit(a Account, app App) (string, error) {
 	if app.Kind == "node" {
 		extra.WriteString("Environment=NODE_ENV=production\n")
 	}
-	keys := make([]string, 0, len(app.Env))
-	for k := range app.Env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&extra, "Environment=%s\n", envQuote(k+"="+app.Env[k]))
+	if len(app.Env) > 0 {
+		// without "-": the application does not start without its variables
+		fmt.Fprintf(&extra, "EnvironmentFile=%s\n", AppEnvPath(a.Name, app.Name))
 	}
 	fmt.Fprintf(&extra, "ExecStartPre=-/bin/rm -f %s\n", sock)
 	fmt.Fprintf(&extra, "ExecStartPost=/bin/sh -c 'i=0; while [ $$i -lt 150 ]; do if [ -S %[1]s ]; then exec chmod 666 %[1]s; fi; i=$$((i+1)); sleep 0.2; done'\n", sock)
