@@ -127,6 +127,9 @@ UMask=0022
 Environment=PHP_INI_SCAN_DIR=%[7]s
 ExecStart=/usr/sbin/php-fpm%[2]s --nodaemonize --fpm-config %[6]s
 ExecReload=/bin/kill -USR2 $MAINPID
+# a FIFO the account put at its FPM log can make the start wait; never
+# longer than this while the helper holds its lock (D26)
+TimeoutStartSec=30s
 Restart=on-failure
 RestartSec=5s
 

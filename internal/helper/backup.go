@@ -287,7 +287,7 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	// the customer's SQL are refused) and without LOAD DATA LOCAL; never
 	// `-e "source <file>"`, which ran the client commands of the file
 	client := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), dbRestoreArgv("/tmp/"+cnf, a.DB)...)
-	out, err := h.pipe(ctx, srcArgv, client)
+	out, err := h.pipeEnv(ctx, nil, srcArgv, client)
 	if err != nil {
 		return nil, userErr("import failed: " + tail(out+" "+err.Error(), 400))
 	}
