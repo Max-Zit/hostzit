@@ -212,12 +212,43 @@ func (r siteRef) check() error {
 	return nil
 }
 
+// siteConf is the nginx configuration of site id of an account.
+func siteConf(account string, id int64) string {
+	return fmt.Sprintf("%s/%s/%d.conf", hosting.NginxSitesDir, account, id)
+}
+
+// siteOfAccount: the site's configuration is in the account's folder.
+func (h *Helper) siteOfAccount(account string, id int64) bool {
+	return h.Sys.Exists(siteConf(account, id))
+}
+
+// siteOfOther: the configuration of site id is in another account's
+// folder. The cache, log and certificate folders are named by the site id
+// alone, so an operation for (account, id) must never touch those of
+// another account's site: the helper checks the pairing itself instead of
+// trusting the panel's request.
+func (h *Helper) siteOfOther(account string, id int64) bool {
+	ents, _ := h.Sys.ReadDir(hosting.NginxSitesDir)
+	for _, e := range ents {
+		if n := e.Name(); n != account && e.IsDir() && hosting.ValidAccount(n) == nil && h.siteOfAccount(n, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// errOtherSite is the answer to a request that names a site of another account.
+var errOtherSite = userErr("the site does not belong to this account")
+
 func (h *Helper) siteDelete(ctx context.Context, r siteRef) (any, error) {
 	if err := r.check(); err != nil {
 		return nil, err
 	}
+	if h.siteOfOther(r.Account, r.ID) {
+		return nil, errOtherSite
+	}
 	id := strconv.FormatInt(r.ID, 10)
-	conf := fmt.Sprintf("%s/%s/%s.conf", hosting.NginxSitesDir, r.Account, id)
+	conf := siteConf(r.Account, r.ID)
 	if err := h.nginxApply(ctx, nil, []string{conf, hosting.NginxCacheZones + "/" + id + ".conf"}); err != nil {
 		return nil, err
 	}
@@ -241,6 +272,10 @@ func (h *Helper) siteDelete(ctx context.Context, r siteRef) (any, error) {
 func (h *Helper) cachePurge(ctx context.Context, r siteRef) (any, error) {
 	if err := r.check(); err != nil {
 		return nil, err
+	}
+	if !h.siteOfAccount(r.Account, r.ID) {
+		// not (or no longer) a site of this account: nothing to clear
+		return map[string]int{"removed": 0}, nil
 	}
 	cache, _, _ := siteDirs(r.ID)
 	ents, err := h.Sys.ReadDir(cache)
@@ -274,6 +309,9 @@ func (h *Helper) siteLog(ctx context.Context, a logArgs) (any, error) {
 	if a.Lines < 1 || a.Lines > 5000 {
 		a.Lines = 200
 	}
+	if !h.siteOfAccount(a.Account, a.ID) {
+		return map[string]string{"text": ""}, nil
+	}
 	_, logs, _ := siteDirs(a.ID)
 	out, err := h.Sys.Run(ctx, nil, "tail", "-n", strconv.Itoa(a.Lines), logs+"/"+a.Kind+".log")
 	if err != nil {
@@ -294,6 +332,11 @@ type certArgs struct {
 func (h *Helper) certInstall(_ context.Context, a certArgs) (any, error) {
 	if err := (siteRef{Account: a.Account, ID: a.ID}).check(); err != nil {
 		return nil, err
+	}
+	// a certificate may come before the site's first configuration was
+	// accepted, so only a site of another account is refused
+	if h.siteOfOther(a.Account, a.ID) {
+		return nil, errOtherSite
 	}
 	if len(a.FullChain) > 64<<10 || len(a.Key) > 16<<10 {
 		return nil, userErr("the certificate is too large")
