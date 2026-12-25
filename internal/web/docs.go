@@ -91,10 +91,7 @@ func (s *Server) handleDocs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDocsSearch(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.FormValue("q"))
-	if len(q) > 200 {
-		q = q[:200]
-	}
+	q := searchText(r.FormValue("q"), 200)
 	lang := s.lang(r, userFrom(r))
 	s.render(w, r, http.StatusOK, "docsearch", &Page{Title: "Search the guide", Nav: "docs", Lang: lang,
 		Data: &docsData{Pages: docPagesFor(panelOf(r)), Q: q, Hits: filterHits(searchDocs(lang, q), panelOf(r))}})

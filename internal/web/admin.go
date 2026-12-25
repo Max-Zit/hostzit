@@ -117,10 +117,7 @@ type customersData struct {
 const customersPage = 500
 
 func (s *Server) handleCustomers(w http.ResponseWriter, r *http.Request) {
-	d := &customersData{Q: strings.TrimSpace(r.FormValue("q")), Status: r.FormValue("status")}
-	if len(d.Q) > 100 {
-		d.Q = d.Q[:100]
-	}
+	d := &customersData{Q: searchText(r.FormValue("q"), 100), Status: r.FormValue("status")}
 	var err error
 	d.After, _ = strconv.ParseInt(r.FormValue("after"), 10, 64)
 	if d.List, err = s.store.Customers(r.Context(), store.CustomerFilter{Query: d.Q, Status: d.Status, AfterID: max(d.After, 0), Limit: customersPage + 1}); err != nil {

@@ -443,7 +443,7 @@ func (s *Server) apiCustomers(w http.ResponseWriter, r *http.Request) {
 	}
 	limit = min(limit, 500)
 	after, _ := strconv.ParseInt(r.FormValue("cursor"), 10, 64)
-	list, err := s.store.Customers(r.Context(), store.CustomerFilter{AfterID: after, Limit: limit + 1, Status: r.FormValue("status"), Query: r.FormValue("q")})
+	list, err := s.store.Customers(r.Context(), store.CustomerFilter{AfterID: after, Limit: limit + 1, Status: r.FormValue("status"), Query: searchText(r.FormValue("q"), 200)})
 	if err != nil {
 		apiFail(w, err)
 		return
