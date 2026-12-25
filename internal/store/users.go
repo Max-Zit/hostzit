@@ -178,7 +178,8 @@ func (s *Store) SetPassword(ctx context.Context, userID int64, password string, 
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`, userID, keepSession)
+	// "log in as" sessions this user opened in customer panels end too
+	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE (user_id=$1 AND token_hash<>$2) OR acting_user_id=$1`, userID, keepSession)
 	return err
 }
 
@@ -317,7 +318,7 @@ func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, userID)
+	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 OR acting_user_id=$1`, userID)
 	return err
 }
 

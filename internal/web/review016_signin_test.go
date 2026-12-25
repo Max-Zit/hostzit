@@ -265,7 +265,6 @@ func TestActingSessionFollowsStaffUser(t *testing.T) {
 	c = open()
 	l.a.ok("/users/"+itoa(opID), url.Values{"display_name": {""}, "role": {"operator"}, "disabled": {"1"}})
 	closed(c, "disabled")
-
 	// the check at every request, not only the clean-up: a viewer or a
 	// disabled user is not OK, an operator is
 	if !e.srv.actingUserOK(ctx, e.userID("root1")) || e.srv.actingUserOK(ctx, opID) || e.srv.actingUserOK(ctx, 0) || e.srv.actingUserOK(ctx, l.cust.UserID) {
@@ -279,6 +278,25 @@ func TestActingSessionFollowsStaffUser(t *testing.T) {
 	d := e.client(e.panel.URL)
 	d.get("/sso/" + tok)
 	closed(d, "link without a staff user")
+
+	// enabled again: a new password set by an administrator and a 2FA
+	// reset end the sessions it opened too
+	l.a.ok("/users/"+itoa(opID), url.Values{"display_name": {""}, "role": {"operator"}})
+	for _, step := range []string{"password", "2fa"} {
+		op = e.client(e.admin.URL)
+		op.ok("/login", url.Values{"username": {"op1"}, "password": {"operator pass 456"}})
+		c = open()
+		var err error
+		if step == "password" {
+			err = e.st.SetPassword(ctx, opID, "operator pass 456", false, "")
+		} else {
+			err = e.st.ResetTwoFactor(ctx, opID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed(c, step)
+	}
 }
 
 // D9: a correct sign-in clears only that user's failures: guesses at other
