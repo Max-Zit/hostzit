@@ -428,7 +428,7 @@ func (s *Server) handleCustomerLoginAs(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	tok, _, err := s.store.CreateSSOLink(r.Context(), c.UserID, "admin:"+userFrom(r).Username)
+	tok, _, err := s.store.CreateActingSSOLink(r.Context(), c.UserID, userFrom(r).ID, "admin:"+userFrom(r).Username)
 	if err != nil {
 		s.serverError(w, r, err)
 		return

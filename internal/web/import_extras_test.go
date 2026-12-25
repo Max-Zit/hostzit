@@ -120,7 +120,7 @@ func TestForcedPasswordChangeWithoutCurrent(t *testing.T) {
 	_ = e.st.SetPassword(ctx, c.UserID, "unknown random 1", true, "")
 
 	// the administrator's "log in as" is not forced to the password page
-	tok, _, err := e.st.CreateSSOLink(ctx, c.UserID, "admin:admin")
+	tok, _, err := e.st.CreateActingSSOLink(ctx, c.UserID, e.userID("root1"), "admin:root1")
 	if err != nil {
 		t.Fatal(err)
 	}

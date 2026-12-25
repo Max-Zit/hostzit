@@ -102,22 +102,37 @@ func (s *Store) CreateSSOLink(ctx context.Context, userID int64, by string) (str
 	return tok, exp, err
 }
 
-// UseSSOLink consumes a link and returns its user.
-func (s *Store) UseSSOLink(ctx context.Context, tok string) (*User, string, error) {
+// CreateActingSSOLink makes the one-time link of an administrator's "log
+// in as": by is "admin:NAME", actingID the staff user, whom the session
+// made from the link remembers (it ends when that user is disabled or can
+// no longer write).
+func (s *Store) CreateActingSSOLink(ctx context.Context, userID, actingID int64, by string) (string, time.Time, error) {
+	tok := auth.RandomToken(32)
+	exp := s.now().Add(60 * time.Second)
+	_, err := s.db.Exec(ctx, `INSERT INTO sso_links(token_hash, user_id, expires_at, created_by, acting_user_id) VALUES($1,$2,$3,$4,$5)`,
+		auth.HashToken("sso", tok), userID, exp, truncate(by, 100), actingID)
+	_, _ = s.db.Exec(ctx, `DELETE FROM sso_links WHERE expires_at < $1`, s.now())
+	return tok, exp, err
+}
+
+// UseSSOLink consumes a link and returns its user, who made it (by), and
+// the staff user of a "log in as" link (0 for every other link).
+func (s *Store) UseSSOLink(ctx context.Context, tok string) (*User, string, int64, error) {
 	if len(tok) > 100 {
-		return nil, "", ErrNotFound
+		return nil, "", 0, ErrNotFound
 	}
-	var uid int64
+	var uid, acting int64
 	var by string
-	err := s.db.QueryRow(ctx, `DELETE FROM sso_links WHERE token_hash=$1 AND expires_at > $2 RETURNING user_id, created_by`, auth.HashToken("sso", tok), s.now()).Scan(&uid, &by)
+	err := s.db.QueryRow(ctx, `DELETE FROM sso_links WHERE token_hash=$1 AND expires_at > $2 RETURNING user_id, created_by, COALESCE(acting_user_id, 0)`,
+		auth.HashToken("sso", tok), s.now()).Scan(&uid, &by, &acting)
 	if err != nil {
-		return nil, "", notFound(err)
+		return nil, "", 0, notFound(err)
 	}
 	u, err := s.UserByID(ctx, uid)
 	if err != nil || u.Disabled {
-		return nil, "", ErrNotFound
+		return nil, "", 0, ErrNotFound
 	}
-	return u, by, nil
+	return u, by, acting, nil
 }
 
 // ---- idempotency keys

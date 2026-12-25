@@ -42,9 +42,15 @@ func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
 		s.bounceErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
 		return
 	}
-	u, by, err := s.store.UseSSOLink(r.Context(), r.PathValue("token"))
+	u, by, actingID, err := s.store.UseSSOLink(r.Context(), r.PathValue("token"))
 	if err != nil || !u.IsCustomer() {
 		s.tokenFailed(r, tokenSSO)
+		s.bounceErr(w, r, "/login", "The sign-in link is invalid or expired.")
+		return
+	}
+	// "log in as": only for a staff user who still may write (D3; the
+	// link lives 60 s, the session hours, so loadSession checks again)
+	if strings.HasPrefix(by, "admin:") && !s.actingUserOK(r.Context(), actingID) {
 		s.bounceErr(w, r, "/login", "The sign-in link is invalid or expired.")
 		return
 	}
@@ -52,7 +58,7 @@ func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
 	life := time.Duration(sec.SessionHours) * time.Hour
 	var tok string
 	if strings.HasPrefix(by, "admin:") {
-		tok, err = s.store.CreateActingSession(r.Context(), u.ID, strings.TrimPrefix(by, "admin:"), life, clientIP(r), r.UserAgent())
+		tok, err = s.store.CreateActingSession(r.Context(), u.ID, strings.TrimPrefix(by, "admin:"), actingID, life, clientIP(r), r.UserAgent())
 	} else {
 		// marked: the customer typed no password and no code (see the
 		// OIDC provider's amr claim)

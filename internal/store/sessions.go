@@ -28,6 +28,8 @@ type Session struct {
 	UserAgent string
 	// ActingAdmin is the administrator working in a customer panel ("log in as").
 	ActingAdmin string
+	// ActingUserID is that administrator's user (0: not "log in as").
+	ActingUserID int64
 	// SSO: opened with a one-time sign-in link (no password, no code given).
 	SSO bool
 	// Company: made by the company sign-in (OIDC), directly or through the
@@ -53,14 +55,19 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, stage string, l
 }
 
 // CreateActingSession starts a full session of a customer user for an
-// administrator ("log in as"); the panel shows a banner and every action is
+// administrator ("log in as"): admin is the name shown and audited,
+// actingID the staff user (the session ends when that user is disabled
+// or can no longer write); the panel shows a banner and every action is
 // audited with both names.
-func (s *Store) CreateActingSession(ctx context.Context, userID int64, admin string, life time.Duration, ip, ua string) (string, error) {
+func (s *Store) CreateActingSession(ctx context.Context, userID int64, admin string, actingID int64, life time.Duration, ip, ua string) (string, error) {
+	if actingID <= 0 {
+		return "", ErrNotFound
+	}
 	tok, x, err := s.CreateSession(ctx, userID, StageFull, life, ip, ua)
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.Exec(ctx, `UPDATE sessions SET acting_admin=$2 WHERE token_hash=$1`, x.Hash, truncate(admin, 100))
+	_, err = s.db.Exec(ctx, `UPDATE sessions SET acting_admin=$2, acting_user_id=$3 WHERE token_hash=$1`, x.Hash, truncate(admin, 100), actingID)
 	return tok, err
 }
 
@@ -83,8 +90,8 @@ func (s *Store) SessionByToken(ctx context.Context, tok string, idle time.Durati
 		return nil, ErrNotFound
 	}
 	x := &Session{Hash: auth.HashToken("session", tok)}
-	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, sso, company, mfa_passed FROM sessions WHERE token_hash=$1`, x.Hash).
-		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.SSO, &x.Company, &x.MFAPassed)
+	err := s.db.QueryRow(ctx, `SELECT user_id, stage, created_at, last_seen, expires_at, ip, user_agent, acting_admin, COALESCE(acting_user_id, 0), sso, company, mfa_passed FROM sessions WHERE token_hash=$1`, x.Hash).
+		Scan(&x.UserID, &x.Stage, &x.CreatedAt, &x.LastSeen, &x.ExpiresAt, &x.IP, &x.UserAgent, &x.ActingAdmin, &x.ActingUserID, &x.SSO, &x.Company, &x.MFAPassed)
 	if err != nil {
 		return nil, notFound(err)
 	}

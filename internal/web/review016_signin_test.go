@@ -203,3 +203,63 @@ func TestSessionAMR(t *testing.T) {
 		}
 	}
 }
+
+// D3: a "log in as" session ends when its staff user is disabled or can
+// no longer write; a link without a staff user opens nothing.
+func TestActingSessionFollowsStaffUser(t *testing.T) {
+	l := newSigninLab(t)
+	e := l.e
+	e.srv.DevNo2FA = true
+	ctx := context.Background()
+	l.a.ok("/users", url.Values{"username": {"op1"}, "password": {"operator pass 123"}, "role": {"operator"}})
+	opID := e.userID("op1")
+	op := e.client(e.admin.URL)
+	op.ok("/login", url.Values{"username": {"op1"}, "password": {"operator pass 123"}})
+	op.ok("/account/password", url.Values{"password": {"operator pass 456"}, "password2": {"operator pass 456"}})
+
+	open := func() *client {
+		t.Helper()
+		st, _, sso := op.post("/customers/"+itoa(l.cust.ID)+"/login", url.Values{})
+		if st != http.StatusSeeOther || !strings.Contains(sso, "/sso/") {
+			t.Fatalf("log in as: %d %s", st, sso)
+		}
+		c := e.client(e.panel.URL)
+		c.get(mustURL(sso).Path)
+		if st, _, loc := c.get("/"); st != http.StatusOK {
+			t.Fatalf("acting session not open: %d %s", st, loc)
+		}
+		return c
+	}
+	closed := func(c *client, what string) {
+		t.Helper()
+		if st, _, loc := c.get("/"); st != http.StatusSeeOther || !strings.HasPrefix(loc, "/login") {
+			t.Fatalf("%s: acting session still open: %d %s", what, st, loc)
+		}
+	}
+
+	// demoted to viewer: the session ends
+	c := open()
+	l.a.ok("/users/"+itoa(opID), url.Values{"display_name": {""}, "role": {"viewer"}})
+	closed(c, "viewer")
+	// back to operator, then disabled
+	l.a.ok("/users/"+itoa(opID), url.Values{"display_name": {""}, "role": {"operator"}})
+	op = e.client(e.admin.URL)
+	op.ok("/login", url.Values{"username": {"op1"}, "password": {"operator pass 456"}})
+	c = open()
+	l.a.ok("/users/"+itoa(opID), url.Values{"display_name": {""}, "role": {"operator"}, "disabled": {"1"}})
+	closed(c, "disabled")
+
+	// the check at every request, not only the clean-up: a viewer or a
+	// disabled user is not OK, an operator is
+	if !e.srv.actingUserOK(ctx, e.userID("root1")) || e.srv.actingUserOK(ctx, opID) || e.srv.actingUserOK(ctx, 0) || e.srv.actingUserOK(ctx, l.cust.UserID) {
+		t.Fatal("actingUserOK")
+	}
+	// a "log in as" link that names no staff user (made before 0.16)
+	tok, _, err := e.st.CreateSSOLink(ctx, l.cust.UserID, "admin:root1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := e.client(e.panel.URL)
+	d.get("/sso/" + tok)
+	closed(d, "link without a staff user")
+}

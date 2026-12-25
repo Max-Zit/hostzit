@@ -220,6 +220,13 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 			return err
 		}
 	}
+	// D3: the "log in as" sessions this user opened in customer panels end
+	// with the right to write (disabled, or now a viewer)
+	if disabled || (role != RoleAdmin && role != RoleOperator) {
+		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE acting_user_id=$1`, id); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 

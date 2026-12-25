@@ -88,7 +88,9 @@ func (s *Server) loadSession(panel string, next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), ctxSession, x)
 		if x.Stage == store.StageFull {
 			u, err := s.store.UserByID(r.Context(), x.UserID)
-			if err != nil || u.Disabled || !rightPanel(panel, u) {
+			// D3: a "log in as" session lives only as long as its staff
+			// user is enabled and may write
+			if err != nil || u.Disabled || !rightPanel(panel, u) || ((x.ActingAdmin != "" || x.ActingUserID != 0) && !s.actingUserOK(r.Context(), x.ActingUserID)) {
 				_ = s.store.DeleteSession(r.Context(), x.Hash)
 				s.clearSessionCookie(w, r)
 				next.ServeHTTP(w, r)
@@ -99,6 +101,17 @@ func (s *Server) loadSession(panel string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// actingUserOK: the staff user of a "log in as" session or link exists,
+// is enabled and may still write (a session without one, made before
+// 0.16, is not OK).
+func (s *Server) actingUserOK(ctx context.Context, id int64) bool {
+	if id <= 0 {
+		return false
+	}
+	a, err := s.store.UserByID(ctx, id)
+	return err == nil && !a.Disabled && a.IsStaff() && a.CanWrite()
 }
 
 // requireUser sends visitors without a full session to the sign-in, and

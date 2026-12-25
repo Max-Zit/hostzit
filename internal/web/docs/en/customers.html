@@ -21,7 +21,7 @@
   <li><b>Suspend</b>: websites show a "temporarily unavailable" page, PHP, the scheduled jobs and the customer's sign-in stop. <b>Unsuspend</b> brings everything back.</li>
   <li><b>Terminate</b>: like suspend; the files are deleted after the grace period (Settings → Hosting).</li>
   <li><b>Delete now</b> (at the bottom of the customer's page) removes the account, its websites, files, databases, DNS zones and restore points at once. A zone the DNS server did not remove is tried again every hour; zones on the DNS server that HostZit does not know (left over or made by hand) are listed on the overview, never deleted. Mail on a linked EmailZit stays there, because EmailZit is a product of its own; the form names that EmailZit, so end the customer there too.</li>
-  <li><b>Open the customer panel</b> signs you in as the customer with a banner; everything you do is recorded with your name.</li>
+  <li><b>Open the customer panel</b> signs you in as the customer with a banner; everything you do is recorded with your name. The session ends as soon as your own user is disabled or made a viewer.</li>
   <li><b>Set up again</b> writes the account's system configuration again (after a restore or a manual change).</li>
 </ul>
 
