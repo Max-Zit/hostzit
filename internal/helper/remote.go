@@ -85,7 +85,7 @@ func (d RemoteDest) open(ctx context.Context, knownHosts string) (remoteStore, s
 		if d.Region == "" {
 			d.Region = "us-east-1"
 		}
-		return &s3Store{d: d, c: &http.Client{Timeout: 0}}, "", nil
+		return &s3Store{d: d, c: newS3Client()}, "", nil
 	}
 	return nil, "", userErr("choose SFTP or S3")
 }
@@ -209,6 +209,68 @@ type s3Store struct {
 
 const s3PartSize = 64 << 20
 
+// S3 limits against a hostile or broken storage server (D16): every
+// request has a deadline, redirects are refused (the signed request would
+// go to another host), and a listing has a page and entry cap (variables
+// for the tests).
+var (
+	s3MetaTimeout = 2 * time.Minute // a whole listing page, delete, multipart start/end
+	s3IdleTimeout = 5 * time.Minute // an upload or download that moves no byte for this long
+	s3MaxPages    = 1000
+	s3MaxEntries  = 200_000
+)
+
+var errS3Redirect = errors.New("S3: the storage answered with a redirect; enter the endpoint (region) the bucket is in")
+
+func newS3Client() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   20 * time.Second,
+			ResponseHeaderTimeout: s3MetaTimeout,
+			ExpectContinueTimeout: time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConns:          4,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errS3Redirect },
+	}
+}
+
+// idleWatch cancels a request when its body moves no byte for idle.
+type idleWatch struct {
+	t    *time.Timer
+	idle time.Duration
+}
+
+func (w *idleWatch) touch() { w.t.Reset(w.idle) }
+
+type idleReader struct {
+	r io.Reader
+	w *idleWatch
+}
+
+func (r idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.w.touch()
+	}
+	return n, err
+}
+
+// cancelBody ends the request's context when the response body is closed.
+type cancelBody struct {
+	io.Reader
+	c      io.Closer
+	cancel func()
+}
+
+func (b cancelBody) Close() error {
+	err := b.c.Close()
+	b.cancel()
+	return err
+}
+
 // url is the object's address: path style for a custom endpoint, the
 // bucket's own host name on AWS.
 func (s *s3Store) url(key string, q url.Values) (*url.URL, error) {
@@ -293,23 +355,47 @@ func (s *s3Store) do(ctx context.Context, method, key string, q url.Values, body
 	if err != nil {
 		return nil, err
 	}
+	// an upload or an object download may take hours: it ends when no byte
+	// moves for s3IdleTimeout; everything else within s3MetaTimeout
+	stream := body != nil || method == http.MethodGet && key != ""
+	var rctx context.Context
+	var cancel context.CancelFunc
+	var watch *idleWatch
+	if stream {
+		rctx, cancel = context.WithCancel(ctx)
+		watch = &idleWatch{t: time.AfterFunc(s3IdleTimeout, cancel), idle: s3IdleTimeout}
+		stop := cancel
+		cancel = func() { watch.t.Stop(); stop() }
+	} else {
+		rctx, cancel = context.WithTimeout(ctx, s3MetaTimeout)
+	}
 	payload := "UNSIGNED-PAYLOAD"
 	if body == nil {
 		sum := sha256.Sum256(small)
 		payload = hex.EncodeToString(sum[:])
 		body = bytes.NewReader(small)
 		size = int64(len(small))
+	} else {
+		body = idleReader{r: body, w: watch}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	req, err := http.NewRequestWithContext(rctx, method, u.String(), body)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	req.ContentLength = size
 	s.sign(req, payload, time.Now())
 	resp, err := s.c.Do(req)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
+	var rd io.Reader = resp.Body
+	if watch != nil {
+		watch.touch()
+		rd = idleReader{r: resp.Body, w: watch}
+	}
+	resp.Body = cancelBody{Reader: rd, c: resp.Body, cancel: cancel}
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
@@ -389,7 +475,10 @@ func (s *s3Store) Put(ctx context.Context, key string, r io.Reader, size int64) 
 func (s *s3Store) List(ctx context.Context, prefix string) ([]remoteObject, error) {
 	var out []remoteObject
 	token := ""
-	for {
+	for page := 0; ; page++ {
+		if page >= s3MaxPages {
+			return nil, fmt.Errorf("S3: the listing has more than %d pages", s3MaxPages)
+		}
 		q := url.Values{"list-type": {"2"}, "prefix": {prefix}}
 		if token != "" {
 			q.Set("continuation-token", token)
@@ -412,10 +501,13 @@ func (s *s3Store) List(ctx context.Context, prefix string) ([]remoteObject, erro
 		if err != nil {
 			return nil, err
 		}
+		if len(out)+len(res.Contents) > s3MaxEntries {
+			return nil, fmt.Errorf("S3: the listing has more than %d objects", s3MaxEntries)
+		}
 		for _, c := range res.Contents {
 			out = append(out, remoteObject{Key: c.Key, Size: c.Size, Time: c.LastModified})
 		}
-		if !res.IsTruncated || res.NextToken == "" {
+		if !res.IsTruncated || res.NextToken == "" || res.NextToken == token {
 			return out, nil
 		}
 		token = res.NextToken
