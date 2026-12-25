@@ -440,3 +440,31 @@ func TestOIDCProviderRechecksCustomer(t *testing.T) {
 		t.Fatal("userinfo answers again for a token whose session ended")
 	}
 }
+
+// D13: http:// only for this machine, checked on the parsed address.
+func TestValidIssuer(t *testing.T) {
+	for iss, want := range map[string]bool{
+		"https://login.example.com":                       true,
+		"https://login.microsoftonline.com/tenant/v2.0":   true,
+		"http://127.0.0.1:5556":                           true,
+		"http://[::1]:5556/dex":                           true,
+		"http://localhost:8080":                           true,
+		"http://127.0.0.1.attacker.tld":                   false,
+		"http://127.0.0.1:80@attacker.tld":                false,
+		"https://user:pw@login.example.com":               false,
+		"http://login.example.com":                        false,
+		"http://localhost.attacker.tld":                   false,
+		"ftp://127.0.0.1":                                 false,
+		"https://":                                        false,
+		"https://login.example.com/\"><script>":           false,
+		"javascript:alert(1)":                             false,
+		"http://127.0.0.1\\@attacker.tld":                 false,
+		"https://login.example.com/path with space":       false,
+		"http://[::1].attacker.tld":                       false,
+		"https://login.example.com:8443/realms/hostzit/x": true,
+	} {
+		if got := validIssuer(iss); got != want {
+			t.Errorf("%q: %v, want %v", iss, got, want)
+		}
+	}
+}

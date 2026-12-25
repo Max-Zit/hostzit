@@ -256,7 +256,7 @@ func (s *Server) handleOIDCSettingsSave(w http.ResponseWriter, r *http.Request) 
 	if sec := r.FormValue("client_secret"); sec != "" {
 		c.ClientSecret = s.store.SealSecret("oidc.secret", sec)
 	}
-	if c.Issuer != "" && (!strings.HasPrefix(c.Issuer, "https://") && !strings.HasPrefix(c.Issuer, "http://127.0.0.1") || strings.ContainsAny(c.Issuer, " \"'<>")) {
+	if c.Issuer != "" && !validIssuer(c.Issuer) {
 		s.redirectErr(w, r, "/settings/signin", "The issuer must start with https://")
 		return
 	}
@@ -276,6 +276,28 @@ func (s *Server) handleOIDCSettingsSave(w http.ResponseWriter, r *http.Request) 
 	oidcCache.Unlock()
 	s.audit(r, "settings.oidc", "settings", "company sign-in %q (provider asks the second factor: %v)", c.Issuer, c.TrustMFA)
 	s.redirect(w, r, "/settings/signin", "Saved.")
+}
+
+// validIssuer: an https:// address, or http:// only on this machine (the
+// host exactly 127.0.0.1, ::1 or localhost; a prefix check let
+// http://127.0.0.1.attacker.tld and http://127.0.0.1:80@x through, D13).
+// No user info, no characters that do not belong in the address.
+func validIssuer(iss string) bool {
+	if strings.ContainsAny(iss, " \"'<>\\") {
+		return false
+	}
+	u, err := url.Parse(iss)
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		h := u.Hostname()
+		return h == "127.0.0.1" || h == "::1" || h == "localhost"
+	}
+	return false
 }
 
 func orDefault(s, def string) string {
