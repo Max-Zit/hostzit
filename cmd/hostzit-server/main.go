@@ -132,6 +132,12 @@ func run() error {
 	if created {
 		log.Warn("created a new secret key; back it up together with the database", "file", filepath.Join(*dataDir, store.SecretKeyFile))
 	}
+	// Git remote addresses written before 0.16 were stored in plain text
+	if n, err := st.SealGitRemotes(ctx); err != nil {
+		log.Warn("Git remote addresses not sealed", "err", err)
+	} else if n > 0 {
+		log.Info("sealed Git remote addresses", "count", n)
+	}
 	switch {
 	case *resetACL:
 		if err := web.ResetMgmtAllowList(ctx, st); err != nil {

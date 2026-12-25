@@ -45,7 +45,7 @@ func (s *Server) manifestExtras(ctx context.Context, c *store.Customer, man *Man
 	}
 	if repos, err := s.store.GitRepos(ctx, c.ID); err == nil {
 		for _, g := range repos {
-			man.Git = append(man.Git, gitSpec(g))
+			man.Git = append(man.Git, manifestGit(g))
 		}
 	}
 	if transfer {
@@ -324,7 +324,7 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 			_ = s.store.SaveGitRepo(ctx, repo)
 		}
 		if g.Remote != "" {
-			rep.Notes = append(rep.Notes, "Git "+g.Name+": the webhook address changed; enter the new one at the Git host.")
+			rep.Notes = append(rep.Notes, "Git "+g.Name+": the webhook address changed; enter the new one at the Git host. An access token in the remote address is not carried over: enter the address with its token again.")
 		}
 	}
 	if oldUser != "" && oldUser != c.Username && rep.DBs > 0 {

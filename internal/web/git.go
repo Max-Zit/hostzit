@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -285,3 +286,22 @@ func maskRemote(u string) string {
 }
 
 func init() { funcs["maskremote"] = maskRemote }
+
+// remoteWithoutToken drops the user and token from an https remote address
+// (D15): archives and moves never carry the token; the customer enters it
+// again on the new server. Other forms (git@host:repo over SSH) carry none.
+func remoteWithoutToken(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.User == nil || (p.Scheme != "https" && p.Scheme != "http") {
+		return u
+	}
+	p.User = nil
+	return p.String()
+}
+
+// manifestGit is the repository as an archive or a move carries it.
+func manifestGit(g *store.GitRepo) hosting.GitRepo {
+	m := gitSpec(g)
+	m.Remote = remoteWithoutToken(m.Remote)
+	return m
+}
