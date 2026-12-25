@@ -11,7 +11,7 @@
 <p><b>Potpiši zonu</b> uključuje DNSSEC; DS zapis koji se prikaže unesite kod registra. Pre isključivanja prvo uklonite DS zapis kod registra. Potpisane zone koriste NSEC3 bez dodatnih iteracija i soli (RFC 9276) i stižu na sekundarne i DNS-only servere već potpisane, pa se i njihovi odgovori uspešno proveravaju. Zone potpisane pre 0.9.5 (NSEC3 &bdquo;narrow&ldquo;, koji PowerDNS ne prenosi) nadogradnja sama prebacuje.</p>
 
 <h2 id="secondary">Sekundarni name serveri</h2>
-<p>U Podešavanja → Hosting polje <b>Sekundarni name serveri</b> sadrži IP adrese name servera koji kopiraju svaku zonu ovog servera, <b>jednu po redu</b> (mogu i zarezi ili razmaci), na primer:</p>
+<p>U Podešavanja → Hosting polje <b>Sekundarni name serveri</b> sadrži IP adrese name servera koji kopiraju svaku zonu ovog servera, <b>jednu po redu</b> (mogu i zarezi ili razmaci). Dok je prazno, niko ne može da kopira zone (prenos zona je zatvoren, i sa samog servera). Na primer:</p>
 <pre>198.51.100.53
 203.0.113.77
 192.0.2.10</pre>

@@ -11,7 +11,7 @@
 <p><b>Sign the zone</b> switches DNSSEC on; put the DS record shown at the registrar. Before switching it off, remove the DS record at the registrar first. Signed zones use NSEC3 without extra iterations or salt (RFC 9276) and reach the secondary and DNS-only servers already signed, so their answers validate too. Zones signed before 0.9.5 (NSEC3 &ldquo;narrow&rdquo;, which PowerDNS does not transfer) are changed by the update itself.</p>
 
 <h2 id="secondary">Secondary name servers</h2>
-<p>Under Settings → Hosting, <b>Secondary name servers</b> holds the IP addresses of the name servers that copy every zone of this server, <b>one per line</b> (commas or spaces work too), for example:</p>
+<p>Under Settings → Hosting, <b>Secondary name servers</b> holds the IP addresses of the name servers that copy every zone of this server, <b>one per line</b> (commas or spaces work too). While it is empty, nobody may copy the zones (zone transfers are closed, also from the server itself). For example:</p>
 <pre>198.51.100.53
 203.0.113.77
 192.0.2.10</pre>

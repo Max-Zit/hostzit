@@ -380,16 +380,39 @@ func (h *Helper) dnsCatalog() string {
 // addresses of the NS records: found on h1 (0.9.4), where it notified the
 // DNS-only servers' IPv6 addresses, they then asked for the zone over IPv6
 // and were refused because only their IPv4 addresses were entered.
+//
+// Without secondaries nobody may copy the zones: PowerDNS allows AXFR from
+// 127.0.0.0/8 and ::1 by default, and every hosting account reaches
+// loopback, so a customer could download every zone and the catalog. An
+// empty allow-axfr-ips allows nobody (the setting exists in every PowerDNS
+// version, unlike disable-axfr, so an unknown option cannot stop pdns).
 func secondaryConfText(catalog string, ips []string) string {
+	if len(ips) == 0 {
+		return "# HostZit (generated, do not edit)\n# catalog=\n# no secondaries: nobody may copy the zones (the default allows loopback, which every hosting account reaches)\nallow-axfr-ips=\nonly-notify=\n"
+	}
 	return "# HostZit (generated, do not edit)\n# catalog=" + catalog + "\nprimary=yes\nallow-axfr-ips=" + strings.Join(ips, ",") +
 		"\nalso-notify=" + strings.Join(ips, ",") + "\nonly-notify=\n"
 }
 
-// secondaryConfUpgrade adds only-notify to a configuration written by
-// 0.9.4 or older (setup after an update).
+// pdnsConf is HostZit's main PowerDNS configuration (install.sh): when it
+// is there, this server runs PowerDNS for its zones.
+const pdnsConf = "/etc/powerdns/pdns.d/hostzit.conf"
+
+// secondaryConfUpgrade (setup after an update) adds only-notify to a
+// configuration written by 0.9.4 or older, and writes the configuration
+// without secondaries where none was written yet (0.15 and older removed
+// the file, which left PowerDNS's default AXFR from loopback).
 func (h *Helper) secondaryConfUpgrade(ctx context.Context) {
 	b, err := h.Sys.ReadFile(secondaryConf)
-	if err != nil || strings.Contains(string(b), "\nonly-notify=") {
+	if err != nil {
+		if h.Sys.Exists(pdnsConf) && !h.Sys.Exists(secondaryConf) {
+			if h.Sys.WriteFile(secondaryConf, []byte(secondaryConfText("", nil)), 0o644, 0, 0) == nil {
+				_ = h.systemctl(ctx, "restart", "pdns")
+			}
+		}
+		return
+	}
+	if strings.Contains(string(b), "\nonly-notify=") {
 		return
 	}
 	if h.Sys.WriteFile(secondaryConf, append(bytes.TrimRight(b, "\n"), []byte("\nonly-notify=\n")...), 0o644, 0, 0) == nil {
@@ -417,12 +440,9 @@ func (h *Helper) dnsSecondaries(ctx context.Context, a secondariesArgs) (any, er
 		}
 		catalog = c + "."
 	}
-	if len(ips) == 0 {
-		_ = h.Sys.Remove(secondaryConf)
-	} else {
-		if err := h.Sys.WriteFile(secondaryConf, []byte(secondaryConfText(catalog, ips)), 0o644, 0, 0); err != nil {
-			return nil, err
-		}
+	// without secondaries the file stays, with AXFR closed (secondaryConfText)
+	if err := h.Sys.WriteFile(secondaryConf, []byte(secondaryConfText(catalog, ips)), 0o644, 0, 0); err != nil {
+		return nil, err
 	}
 	if err := h.systemctl(ctx, "restart", "pdns"); err != nil {
 		return nil, err
