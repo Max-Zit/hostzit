@@ -254,6 +254,11 @@ func (s *Server) handleImportStart(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/import", storeErr(err))
 		return
 	}
+	if m != nil && pkg == 0 {
+		// the package of a HostZit archive is a hint only (D19)
+		s.redirectErr(w, r, "/import", translate(s.lang(r, userFrom(r)), "Choose the package for this archive (it names %q, which is only a hint).", m.Package))
+		return
+	}
 	if user == "" && m != nil {
 		user = m.Customer["username"]
 	}
@@ -269,7 +274,7 @@ func (s *Server) handleImportStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if m != nil {
 		j, err := s.runJob("import.hostzit", nil, file+" → "+user, func(ctx context.Context) error {
-			rep, c, err := s.importHostZit(ctx, by, file, user, pkg, m)
+			rep, c, err := s.importHostZit(ctx, by, file, user, pkg, m, false)
 			if err != nil {
 				return err
 			}

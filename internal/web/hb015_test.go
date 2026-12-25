@@ -139,7 +139,7 @@ func TestImportDatabaseFailureIsAProblem(t *testing.T) {
 	}}
 	e.srv.help = oh
 	m := &Manifest{Product: "hostzit", Package: "p", Customer: map[string]string{"username": "moved"}, Databases: []string{"moved_wp"}}
-	rep, c, err := e.srv.importHostZit(ctx, "test", "hostzit-20261224-101010-abcdef.tar.gz", "moved", 0, m)
+	rep, c, err := e.srv.importHostZit(ctx, "test", "hostzit-20261224-101010-abcdef.tar.gz", "moved", 0, m, true)
 	if err != nil || c == nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestImportDatabaseFailureIsAProblem(t *testing.T) {
 		return false, nil
 	}
 	m.Customer["username"], m.Databases = "moved2", []string{"moved2_wp"}
-	if rep, _, err = e.srv.importHostZit(ctx, "test", "hostzit-20261224-101010-abcdef.tar.gz", "moved2", 0, m); err != nil || len(rep.Problems) != 0 {
+	if rep, _, err = e.srv.importHostZit(ctx, "test", "hostzit-20261224-101010-abcdef.tar.gz", "moved2", 0, m, true); err != nil || len(rep.Problems) != 0 {
 		t.Fatal(err, rep.Problems)
 	}
 	if !oh.called(`files {"account":"moved2","req":{"op":"delete"`) {

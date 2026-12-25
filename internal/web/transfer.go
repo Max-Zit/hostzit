@@ -95,14 +95,39 @@ func parseManifest(s string) (*Manifest, error) {
 
 // importHostZit creates an account from a HostZit archive in the import
 // folder. packageID 0 takes the package of the same name.
-func (s *Server) importHostZit(ctx context.Context, by, file, username string, packageID int64, m *Manifest) (*ImportReport, *store.Customer, error) {
+//
+// fromPanel: m was sent by the source panel of a move (built from its
+// database, over the API with an administrator's token). Otherwise m comes
+// out of the archive (a customer's ~/backups, a backup destination, a copy
+// the administrator put into the import folder), which anyone who had the
+// file could have changed: its password hash and e-mail address are never
+// taken (D4), the customer gets a new password and the administrator sets
+// the address.
+func (s *Server) importHostZit(ctx context.Context, by, file, username string, packageID int64, m *Manifest, fromPanel bool) (*ImportReport, *store.Customer, error) {
 	rep := &ImportReport{}
+	email := m.Customer["email"]
+	if !fromPanel {
+		if email != "" {
+			rep.Notes = append(rep.Notes, "The archive gives the e-mail address "+email+"; it was not taken from the archive: set it under Customers.")
+		}
+		email = ""
+	}
 	oldUser := m.Customer["username"]
 	if username == "" {
 		username = oldUser
 	}
 	if err := hosting.ValidAccount(username); err != nil {
 		return nil, nil, err
+	}
+	if packageID == 0 && !fromPanel {
+		// the package of an archive is a hint only (D19): a customer could
+		// have written a bigger one into an archive of their own
+		return nil, nil, fmt.Errorf("choose the package: the archive names %q, which is only a hint", m.Package)
+	}
+	if !fromPanel && m.Package != "" {
+		if p, err := s.store.PackageByID(ctx, packageID); err == nil && p.Slug != m.Package {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("The archive names the package %q; the account got the package %q you chose.", m.Package, p.Slug))
+		}
 	}
 	if packageID == 0 {
 		if p, err := s.store.PackageBySlug(ctx, m.Package); err == nil {
@@ -119,11 +144,11 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 	}
 	pw := auth.RandomToken(16) + "-Hz"
 	c, err := s.createAccount(ctx, by, NewAccount{NewCustomer: store.NewCustomer{Username: username, PackageID: packageID, Password: pw,
-		DisplayName: m.Customer["name"], Email: m.Customer["email"], PHPVersion: php, Existing: true}})
+		DisplayName: m.Customer["name"], Email: email, PHPVersion: php, Existing: true}})
 	if err != nil {
 		return nil, nil, err
 	}
-	if m.PasswordHash != "" {
+	if m.PasswordHash != "" && fromPanel {
 		if err := s.store.SetPasswordHash(ctx, c.UserID, m.PasswordHash); err != nil {
 			rep.Notes = append(rep.Notes, "the customer got a new password: "+err.Error())
 		}
@@ -439,7 +464,7 @@ func (s *Server) apiTransferImport(w http.ResponseWriter, r *http.Request) {
 		pkg = p.ID
 	}
 	j, err := s.runJob("transfer.import", nil, name, func(ctx context.Context) error {
-		rep, c, err := s.importHostZit(ctx, by, name, in.Username, pkg, m)
+		rep, c, err := s.importHostZit(ctx, by, name, in.Username, pkg, m, true)
 		if err != nil {
 			return err
 		}

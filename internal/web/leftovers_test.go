@@ -222,7 +222,7 @@ func TestImportArchiveDeleteAndRetry(t *testing.T) {
 	})
 	ctx := context.Background()
 	m := &Manifest{Product: "hostzit", Package: "p", Customer: map[string]string{"username": "redo"}}
-	_, _, err := e.srv.importHostZit(ctx, "test", "hostzit-redo.tar.gz", "redo", 0, m)
+	_, _, err := e.srv.importHostZit(ctx, "test", "hostzit-redo.tar.gz", "redo", 0, m, true)
 	if err == nil || !strings.Contains(err.Error(), "removed again") || !strings.Contains(err.Error(), "disk quota") {
 		t.Fatalf("failed import: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestImportArchiveDeleteAndRetry(t *testing.T) {
 	}
 	// the next try makes the account again (and stops at the missing archive)
 	hook.set(nil)
-	if _, _, err := e.srv.importHostZit(ctx, "test", "hostzit-redo.tar.gz", "redo", 0, m); err == nil || !strings.Contains(err.Error(), "archive not found") {
+	if _, _, err := e.srv.importHostZit(ctx, "test", "hostzit-redo.tar.gz", "redo", 0, m, true); err == nil || !strings.Contains(err.Error(), "archive not found") {
 		t.Fatalf("second try: %v", err)
 	}
 	if !slices.ContainsFunc(hook.called("account.delete "), func(s string) bool { return strings.Contains(s, `"redo"`) }) {

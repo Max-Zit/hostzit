@@ -10,7 +10,7 @@
     <td><form method="post" action="/import" class="row">
       <input type="hidden" name="file" value="{{.Name}}">
       <input name="username" placeholder="{{$.T "account name (as in the archive)"}}" pattern="[a-z][a-z0-9]{2,15}" class="num-sm" aria-label="{{$.T "Account name"}}">
-      <select name="package" aria-label="{{$.T "Package"}}">{{range $.Data.Packages}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+      <select name="package" aria-label="{{$.T "Package"}}" required><option value="">{{$.T "Choose a package"}}</option>{{range $.Data.Packages}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
       <button class="primary sm">{{$.T "Import"}}</button></form></td>
     <td class="actions"><form method="post" action="/import/delete" data-confirm="{{$.T "Delete the archive %s from the import folder?" .Name}}"><input type="hidden" name="file" value="{{.Name}}"><button class="ghost sm" aria-label="{{$.T "Delete"}}">{{template "icon" "trash"}}</button></form></td></tr>{{end}}</tbody></table></div>
   {{else}}<p class="muted">{{.T "No archives in /var/lib/hostzit/import yet."}}</p>{{end}}
