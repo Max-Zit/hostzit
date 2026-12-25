@@ -359,27 +359,27 @@ func (s *Server) apiTransferReceive(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, "internal", "the transfer folder cannot be made")
 		return
 	}
-	part := filepath.Join(helper.TransferDir, name+".part")
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- checked name in the panel's own folder
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, "internal", "the archive cannot be stored")
+	// D17: free space checked before and while it arrives, never over an
+	// archive of the same name (transferrecv.go)
+	n, err := receiveTransfer(helper.TransferDir, name, http.MaxBytesReader(w, r.Body, maxTransferSize), r.ContentLength, diskSpace)
+	switch {
+	case errors.Is(err, errTransferSpace):
+		apiError(w, http.StatusInsufficientStorage, "no_space", err.Error())
 		return
-	}
-	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, 1<<40))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil || r.ContentLength >= 0 && n != r.ContentLength {
-		_ = os.Remove(part)
-		apiError(w, http.StatusBadRequest, "invalid", "the archive did not arrive completely")
+	case errors.Is(err, errTransferExists):
+		apiError(w, http.StatusConflict, "conflict", err.Error())
 		return
-	}
-	if err := os.Rename(part, filepath.Join(helper.TransferDir, name)); err != nil {
-		_ = os.Remove(part)
+	case errors.Is(err, errTransferShort):
+		apiError(w, http.StatusBadRequest, "invalid", err.Error())
+		return
+	case err != nil:
 		apiError(w, http.StatusInternalServerError, "internal", "the archive cannot be stored")
 		return
 	}
 	if err := s.call(r.Context(), actor(r), "import.adopt", map[string]string{"name": name}, nil); err != nil {
+		// not taken into the import folder (one of that name waits there):
+		// the received copy goes, so it does not fill the disk
+		_ = os.Remove(filepath.Join(helper.TransferDir, name))
 		apiFail(w, err)
 		return
 	}

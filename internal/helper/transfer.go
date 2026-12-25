@@ -63,25 +63,40 @@ func (h *Helper) importAdopt(_ context.Context, a adoptArgs) (any, error) {
 	if !transferNameRE.MatchString(a.Name) {
 		return nil, userErr("invalid archive name")
 	}
-	src := filepath.Join(TransferDir, a.Name)
+	return nil, adoptArchive(TransferDir, ImportDir, a.Name)
+}
+
+// adoptArchive moves from/name into to/name, never over a file that is
+// already there (an archive waiting for its import), and makes it root's.
+func adoptArchive(from, to, name string) error {
+	src := filepath.Join(from, name)
 	fi, err := os.Lstat(src)
 	if err != nil || !fi.Mode().IsRegular() {
-		return nil, userErr("archive not found")
+		return userErr("archive not found")
 	}
-	if err := os.MkdirAll(ImportDir, 0o700); err != nil {
-		return nil, err
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		return err
 	}
-	dst := filepath.Join(ImportDir, a.Name)
-	if err := os.Rename(src, dst); err != nil {
-		return nil, err
+	dst := filepath.Join(to, name)
+	// never over an archive that already waits for its import (D17): a
+	// hard link fails when the name exists, where os.Rename replaced it
+	if err := os.Link(src, dst); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return userErr("an archive of this name is already waiting for import on this server; import or delete it first")
+		}
+		return err
+	}
+	if err := os.Remove(src); err != nil {
+		_ = os.Remove(dst)
+		return err
 	}
 	// the panel's folder could have swapped the file meanwhile
 	if fi, err := os.Lstat(dst); err != nil || !fi.Mode().IsRegular() {
 		_ = os.Remove(dst)
-		return nil, userErr("archive not found")
+		return userErr("archive not found")
 	}
 	_ = os.Chown(dst, 0, 0)
-	return nil, os.Chmod(dst, 0o600)
+	return os.Chmod(dst, 0o600)
 }
 
 type sendArgs struct {
