@@ -344,8 +344,8 @@ func (s *Server) importHostZit(ctx context.Context, by, file, username string, p
 
 func init() {
 	apiExtra = append(apiExtra, func(s *Server, need func(scope, pattern string, h http.HandlerFunc)) {
-		need("customers:write", "PUT /api/v1/transfers/{name}", s.apiTransferReceive)
-		need("customers:write", "POST /api/v1/transfers/{name}/import", s.apiTransferImport)
+		need("customers:write", "PUT /api/v1/transfers/{name}", s.apiAdminOnly(s.apiTransferReceive))
+		need("customers:write", "POST /api/v1/transfers/{name}/import", s.apiAdminOnly(s.apiTransferImport))
 	})
 }
 
@@ -612,6 +612,13 @@ func (s *Server) handleTransferCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	if p, err := s.store.PackageByID(r.Context(), c.PackageID); err == nil && !slices.Contains(slugs, p.Slug) {
 		s.redirectErr(w, r, back, translate(s.lang(r, userFrom(r)), "The target has no package %q: create it there first.", p.Slug))
+		return
+	}
+	// the receive and import need a token of an administrator (D28): ask
+	// now with a name no archive has (the target answers 403 before it
+	// looks at the name, else 400), not after the whole archive went over
+	if err := targetCall(ctx, base, d.Token, fp, http.MethodPost, "/api/v1/transfers/-/import", nil, nil); err != nil && strings.Contains(err.Error(), "token of an administrator") {
+		s.redirectErr(w, r, back, "The API token on the target must belong to an administrator of the target.")
 		return
 	}
 	if targetCall(ctx, base, d.Token, fp, http.MethodGet, "/api/v1/customers/"+c.Username, nil, nil) == nil {

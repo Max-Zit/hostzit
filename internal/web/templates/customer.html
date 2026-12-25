@@ -78,7 +78,7 @@
 {{if .User.IsAdmin}}{{if eq $c.Status "active"}}
 <section class="panel">
   <h2>{{template "icon" "route"}}{{.T "Move to another server"}}</h2>
-  <p class="muted small">{{.T "Moves the account to another HostZit server: enter the target's admin panel and an API token of the target with the rights customers:write and customers:read."}}</p>
+  <p class="muted small">{{.T "Moves the account to another HostZit server: enter the target's admin panel and an API token of an administrator of the target with the rights customers:write and customers:read."}}</p>
   <form method="post" action="/customers/{{$c.ID}}/transfer/check" class="stack">
     <div class="cols">
       <label>{{.T "Target admin panel"}}<input name="url" required class="mono" spellcheck="false" placeholder="https://host2.example.com:8442"></label>

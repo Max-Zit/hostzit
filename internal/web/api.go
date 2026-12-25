@@ -128,6 +128,22 @@ func (s *Server) apiAuth(scope string, next http.HandlerFunc, also ...string) ht
 	})
 }
 
+// apiAdminOnly lets through only tokens whose owner is an administrator
+// now (role admin, not operator or viewer): the same rule as the Import
+// page of the panel. Used for the transfer receive and import (D28): a
+// billing token of an operator with customers:write must not plant and
+// import archives. The owner is read from the database at every call, so
+// a demoted owner's token stops here at once.
+func (s *Server) apiAdminOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !userFrom(r).IsAdmin() {
+			apiError(w, http.StatusForbidden, "forbidden", "this call needs a token of an administrator with customers:write")
+			return
+		}
+		next(w, r)
+	}
+}
+
 // readScopes are the scopes whose reading calls the scope read covers: the
 // billing API, not the DNS of the EmailZit link (dns:mail).
 var readScopes = map[string]bool{"customers:read": true, "usage:read": true}
