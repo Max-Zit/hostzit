@@ -115,7 +115,7 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 			ep = "https://s3.amazonaws.com"
 		}
 		repo = "s3:" + ep + "/" + d.Bucket + "/" + sub
-		env = append(env, "AWS_ACCESS_KEY_ID="+d.AccessKey, "AWS_SECRET_ACCESS_KEY="+d.SecretKey)
+		// the keys go into the environment (resticEnv), not here
 		if d.Region != "" {
 			env = append(env, "AWS_DEFAULT_REGION="+d.Region)
 		}
@@ -128,6 +128,20 @@ func (h *Helper) resticCmd(d RemoteDest, extra ...string) ([]string, error) {
 	return append(out, extra...), nil
 }
 
+// resticEnv are the secrets of a destination (the S3 keys). They go into
+// the environment of the program started (Sys.RunEnv, pipeEnv), never
+// into its arguments: those are in /proc/PID/cmdline, which every local
+// user outside the cages can read (www-data, postgres, mail users …),
+// while /proc/PID/environ of a root process is root's only. The
+// environment is inherited through nice, ionice, unshare,
+// backup-ro-exec and env down to restic.
+func resticEnv(d RemoteDest) []string {
+	if d.Type != "s3" {
+		return nil
+	}
+	return []string{"AWS_ACCESS_KEY_ID=" + d.AccessKey, "AWS_SECRET_ACCESS_KEY=" + d.SecretKey}
+}
+
 // restic runs restic for a destination and returns its standard output.
 // A lock left by a backup or cleanup that was cut off (helper restart,
 // power loss) is removed and the command runs once more.
@@ -136,10 +150,10 @@ func (h *Helper) restic(ctx context.Context, d RemoteDest, extra ...string) ([]b
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.Sys.Run(ctx, nil, "env", argv...)
+	out, err := h.Sys.RunEnv(ctx, resticEnv(d), nil, "env", argv...)
 	if err != nil && isLocked(string(out)+err.Error()) {
 		h.resticUnlock(ctx, d)
-		out, err = h.Sys.Run(ctx, nil, "env", argv...)
+		out, err = h.Sys.RunEnv(ctx, resticEnv(d), nil, "env", argv...)
 		if err != nil && isLocked(string(out)+err.Error()) {
 			return out, userErr("the backups are busy (a backup or a cleanup is running); try again in a few minutes")
 		}
@@ -152,7 +166,7 @@ func isLocked(s string) bool { return strings.Contains(s, "already locked") }
 // resticUnlock removes stale locks (of processes that no longer run).
 func (h *Helper) resticUnlock(ctx context.Context, d RemoteDest) {
 	if argv, err := h.resticCmd(d, "unlock"); err == nil {
-		_, _ = h.Sys.Run(ctx, nil, "env", argv...)
+		_, _ = h.Sys.RunEnv(ctx, resticEnv(d), nil, "env", argv...)
 	}
 }
 
@@ -363,10 +377,10 @@ func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
 	// /etc or HostZit's keys while restic walks the home.
 	run := append(append([]string{"-n", "19", "ionice", "-c", "3"}, h.roHomeArgv(home)...), "env")
 	run = append(run, argv...)
-	out, err := h.Sys.Run(ctx, nil, "nice", run...)
+	out, err := h.Sys.RunEnv(ctx, resticEnv(a.Dest), nil, "nice", run...)
 	if err != nil && isLocked(string(out)+err.Error()) {
 		h.resticUnlock(ctx, a.Dest)
-		out, err = h.Sys.Run(ctx, nil, "nice", run...)
+		out, err = h.Sys.RunEnv(ctx, resticEnv(a.Dest), nil, "nice", run...)
 	}
 	if err != nil {
 		return nil, userErr("backup failed: " + tail(string(out)+" "+err.Error(), 400))
@@ -753,7 +767,7 @@ func (h *Helper) rbackupRestoreFiles(ctx context.Context, a rbRestoreArgs) (any,
 		return nil, err
 	}
 	cage := append(append([]string{}, h.cageArgs(a.Account)...), "--")
-	if out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), append(append([]string{"systemd-run"}, cage...), writer...)); err != nil {
+	if out, err := h.pipeEnv(ctx, resticEnv(a.Dest), append([]string{"env"}, dumpArgv...), append(append([]string{"systemd-run"}, cage...), writer...)); err != nil {
 		if !isDir {
 			_, _ = h.inCage(context.Background(), a.Account, nil, "/usr/bin/rm", "-f", "--", part)
 		}
@@ -793,7 +807,7 @@ func (h *Helper) rbackupRestoreDB(ctx context.Context, a rbDBArgs) (any, error) 
 	}
 	// read the dump once before anything changes: the owners (DEFINER) of
 	// its views, triggers and routines decide how it is loaded (dumpscan.go)
-	scan, err := h.scanDump(ctx, append([]string{"env"}, dumpArgv...))
+	scan, err := h.scanDumpEnv(ctx, resticEnv(a.Dest), append([]string{"env"}, dumpArgv...))
 	if err != nil {
 		return nil, userErr("the database dump of the restore point could not be read, nothing was restored: " + tail(err.Error(), 300))
 	}
@@ -837,7 +851,7 @@ func (h *Helper) rbackupRestoreDB(ctx context.Context, a rbDBArgs) (any, error) 
 		return nil, failed("no database user for the restore: " + tail(err.Error(), 200))
 	}
 	defer cleanup()
-	out, err := h.pipe(ctx, append([]string{"env"}, dumpArgv...), client)
+	out, err := h.pipeEnv(ctx, resticEnv(a.Dest), append([]string{"env"}, dumpArgv...), client)
 	if len(scan.Definers) > 0 {
 		// the user could name other owners (SET USER): whatever the load
 		// made, also a load that stopped half-way, is checked as root, and
@@ -969,9 +983,14 @@ func (h *Helper) rbackupDBs(ctx context.Context, a rbPointArgs) (any, error) {
 
 // pipe runs src | dst and returns the error output.
 func (h *Helper) pipe(ctx context.Context, src, dst []string) (string, error) {
+	return h.pipeEnv(ctx, nil, src, dst)
+}
+
+// pipeEnv is pipe with more environment variables for src (resticEnv).
+func (h *Helper) pipeEnv(ctx context.Context, srcEnv []string, src, dst []string) (string, error) {
 	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
 		// tests: run both through the fake runner, without a real pipe
-		out, err := o.Run(ctx, nil, src[0], src[1:]...)
+		out, err := o.RunEnv(ctx, srcEnv, nil, src[0], src[1:]...)
 		if err != nil {
 			return string(out), err
 		}
@@ -981,7 +1000,7 @@ func (h *Helper) pipe(ctx context.Context, src, dst []string) (string, error) {
 	c1 := exec.CommandContext(ctx, src[0], src[1:]...) // #nosec G204 -- fixed programs, validated arguments
 	c2 := exec.CommandContext(ctx, dst[0], dst[1:]...) // #nosec G204 -- fixed programs, validated arguments
 	env := []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
-	c1.Env, c2.Env = env, env
+	c1.Env, c2.Env = append(append([]string{}, env...), srcEnv...), env
 	// an OS pipe, both ends handed to the programs and closed here: when
 	// the receiver ends first, the sender gets EPIPE instead of blocking
 	// forever on an io.Pipe nobody reads (and the receiver gets EOF when

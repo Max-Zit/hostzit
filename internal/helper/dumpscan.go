@@ -358,8 +358,13 @@ func validDBUserOf(account, user string) bool {
 // scanDump runs argv (a program that writes a dump to stdout, such as
 // restic dump) and reads its output with dumpDefiners, without keeping it.
 func (h *Helper) scanDump(ctx context.Context, argv []string) (dumpScan, error) {
+	return h.scanDumpEnv(ctx, nil, argv)
+}
+
+// scanDumpEnv is scanDump with more environment variables (resticEnv).
+func (h *Helper) scanDumpEnv(ctx context.Context, env, argv []string) (dumpScan, error) {
 	var res dumpScan
-	err := h.streamCmd(ctx, argv, func(r io.Reader) (bool, error) {
+	err := h.streamCmdEnv(ctx, env, argv, func(r io.Reader) (bool, error) {
 		var err error
 		res, err = dumpDefiners(r)
 		return res.Refused != "" || err != nil, err
@@ -371,8 +376,13 @@ func (h *Helper) scanDump(ctx context.Context, argv []string) (dumpScan, error) 
 // keeping it; consume answers stop when it needs no more (the program is
 // then ended, and its exit is not an error).
 func (h *Helper) streamCmd(ctx context.Context, argv []string, consume func(io.Reader) (stop bool, err error)) error {
+	return h.streamCmdEnv(ctx, nil, argv, consume)
+}
+
+// streamCmdEnv is streamCmd with more environment variables (resticEnv).
+func (h *Helper) streamCmdEnv(ctx context.Context, env, argv []string, consume func(io.Reader) (stop bool, err error)) error {
 	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
-		out, err := o.Run(ctx, nil, argv[0], argv[1:]...)
+		out, err := o.RunEnv(ctx, env, nil, argv[0], argv[1:]...)
 		if err != nil {
 			return fmt.Errorf("%v %s", err, tail(string(out), 200))
 		}
@@ -382,7 +392,7 @@ func (h *Helper) streamCmd(ctx context.Context, argv []string, consume func(io.R
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- fixed programs, validated arguments
-	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
+	c.Env = append([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}, env...)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	c.WaitDelay = pipeWaitDelay

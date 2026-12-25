@@ -31,6 +31,10 @@ type System interface {
 	Exists(path string) bool
 	// Run starts a program with an argument list (never a shell).
 	Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
+	// RunEnv is Run with more environment variables: secrets (the keys of
+	// an S3 backup) go there, never into the arguments, which every local
+	// user can read in /proc/PID/cmdline.
+	RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error)
 	Mount(m MountReq) error
 	Unmount(target string) error
 	Mounted(target string) bool
@@ -79,6 +83,10 @@ type OS struct {
 	Runner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error)
 	// Mounter replaces mounts (tests; nil = real syscalls on Linux).
 	Mounter func(MountReq) error
+	// EnvSeen, when set, is told the extra environment of every RunEnv
+	// with a Runner (tests: the secrets reach the program, not its
+	// arguments).
+	EnvSeen func(env []string, name string, args ...string)
 }
 
 func (o *OS) p(path string) string { return filepath.Join(o.Root, filepath.FromSlash(path)) }
@@ -262,6 +270,9 @@ var runWaitDelay = pipeWaitDelay
 
 func (o *OS) RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
 	if o.Runner != nil {
+		if o.EnvSeen != nil && len(env) > 0 {
+			o.EnvSeen(env, name, args...)
+		}
 		return o.Runner(ctx, stdin, name, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed programs, validated arguments, no shell
