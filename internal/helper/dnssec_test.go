@@ -124,7 +124,7 @@ func TestScanTimeoutLonger(t *testing.T) {
 	if r := call(t, h, "malware.scan", scanArgs{Account: "shop1"}); !r.OK {
 		t.Fatal(r.Error)
 	}
-	if !fr.has("nice -n 19 ionice -c 2 -n 7 clamscan") {
+	if !fr.has("nice -n 19 ionice -c 2 -n 7 unshare --mount --propagation private -- ") || !fr.has(" backup-ro-exec /home/shop1 -- clamscan -r -i --no-summary --follow-dir-symlinks=0 --follow-file-symlinks=0 --cross-fs=no ") {
 		t.Fatalf("scan command: %v", fr.calls)
 	}
 }
