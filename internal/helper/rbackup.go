@@ -981,12 +981,8 @@ func (h *Helper) rbackupDBs(ctx context.Context, a rbPointArgs) (any, error) {
 	return res, nil
 }
 
-// pipe runs src | dst and returns the error output.
-func (h *Helper) pipe(ctx context.Context, src, dst []string) (string, error) {
-	return h.pipeEnv(ctx, nil, src, dst)
-}
-
-// pipeEnv is pipe with more environment variables for src (resticEnv).
+// pipeEnv runs src | dst and returns the error output; srcEnv are more
+// environment variables for src (resticEnv).
 func (h *Helper) pipeEnv(ctx context.Context, srcEnv []string, src, dst []string) (string, error) {
 	if o, ok := h.Sys.(*OS); ok && (o.Runner != nil || o.Root != "") {
 		// tests: run both through the fake runner, without a real pipe

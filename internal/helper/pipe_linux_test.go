@@ -16,7 +16,7 @@ func TestPipeReceiverEndsFirst(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := h.pipe(ctx, []string{"yes"}, []string{"head", "-c1"})
+		_, err := h.pipeEnv(ctx, nil, []string{"yes"}, []string{"head", "-c1"})
 		done <- err
 	}()
 	select {
@@ -32,10 +32,10 @@ func TestPipeReceiverEndsFirst(t *testing.T) {
 		t.Fatal("pipe hangs when the receiver ends first")
 	}
 	// a normal pipe still works and reports the receiver's failure
-	if out, err := h.pipe(context.Background(), []string{"printf", "abc"}, []string{"grep", "-q", "abc"}); err != nil {
+	if out, err := h.pipeEnv(context.Background(), nil, []string{"printf", "abc"}, []string{"grep", "-q", "abc"}); err != nil {
 		t.Fatalf("normal pipe: %v %s", err, out)
 	}
-	if _, err := h.pipe(context.Background(), []string{"printf", "abc"}, []string{"grep", "-q", "xyz"}); err == nil {
+	if _, err := h.pipeEnv(context.Background(), nil, []string{"printf", "abc"}, []string{"grep", "-q", "xyz"}); err == nil {
 		t.Fatal("receiver's failure not reported")
 	}
 }
