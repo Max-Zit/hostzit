@@ -227,7 +227,7 @@ func (h *Helper) firewall(ctx context.Context, a firewallArgs) (any, error) {
 	var addrs []string
 	for _, pa := range a.PanelAddrs {
 		ap, err := netip.ParseAddrPort(pa)
-		if err != nil || ap.Port() == 0 {
+		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
 			return nil, userErr("invalid panel address " + pa)
 		}
 		if ap.Addr().IsUnspecified() {

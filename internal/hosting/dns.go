@@ -160,7 +160,7 @@ func CleanRecord(r Record, zone string) (Record, error) {
 		c = a.String()
 	case "AAAA":
 		a, e := netip.ParseAddr(c)
-		if e != nil || !a.Is6() || a.Is4In6() {
+		if e != nil || !a.Is6() || a.Is4In6() || a.Zone() != "" {
 			return r, fmt.Errorf("%q is not an IPv6 address", c)
 		}
 		c = a.String()

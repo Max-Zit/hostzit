@@ -205,7 +205,9 @@ func splitListen(a string) (host string, port int, err error) {
 		return "", 0, errors.New("the port must be 1–65535")
 	}
 	if h != "" {
-		if _, err := netip.ParseAddr(h); err != nil {
+		// no IPv6 zone ("fe80::1%eth0"): netip takes any text after the %,
+		// also line breaks, and the address goes into the nft file (D6)
+		if a, err := netip.ParseAddr(h); err != nil || a.Zone() != "" {
 			return "", 0, errors.New("the host must be an IP address of this server (or empty for all)")
 		}
 	}

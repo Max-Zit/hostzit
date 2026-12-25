@@ -76,7 +76,7 @@ func (h *HostingSettings) Validate() error {
 	}
 	if h.IPv6 != "" {
 		a, err := netip.ParseAddr(h.IPv6)
-		if err != nil || !a.Is6() {
+		if err != nil || !a.Is6() || a.Zone() != "" {
 			return errors.New("the IPv6 address is invalid")
 		}
 	}
