@@ -48,18 +48,12 @@ func (s *Store) openGitRemote(v string) (string, error) {
 	if !strings.HasPrefix(v, "v1:") {
 		return v, nil
 	}
-	if s.box == nil {
-		return "", errors.New("no secret key")
-	}
 	return s.box.open(gitRemotePurpose, v)
 }
 
 func (s *Store) sealGitRemote(v string) (string, error) {
 	if v == "" {
 		return "", nil
-	}
-	if s.box == nil {
-		return "", errors.New("no secret key")
 	}
 	return s.box.seal(gitRemotePurpose, v), nil
 }
@@ -68,9 +62,6 @@ func (s *Store) sealGitRemote(v string) (string, error) {
 // (D15: the only secret that was not sealed). It runs at every start; a
 // row changed in between is left for the next start.
 func (s *Store) SealGitRemotes(ctx context.Context) (int, error) {
-	if s.box == nil {
-		return 0, errors.New("no secret key")
-	}
 	rows, err := s.db.Query(ctx, `SELECT id, remote FROM git_repos WHERE remote <> '' AND remote NOT LIKE 'v1:%'`)
 	if err != nil {
 		return 0, err
