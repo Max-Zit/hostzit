@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -197,6 +198,33 @@ func (s *Server) localLink(ctx context.Context) (EmailZitLink, bool) {
 	return EmailZitLink{}, false
 }
 
+// linkOnThisServer reports whether a link's address is this server itself:
+// a loopback address or localhost, or the server name or an address set
+// under Settings → Hosting. Only those calls carry the local proof (D22):
+// localLink also takes the only link of a server with EmailZit, and a
+// name EmailZit reports (mail host), and either can be another server.
+func linkOnThisServer(hs HostingSettings, l EmailZitLink) bool {
+	h := strings.ToLower(strings.Trim(urlHost(l.URL), "[]"))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" {
+		return true
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		if a.Unmap().IsLoopback() {
+			return true
+		}
+		for _, own := range []string{hs.IPv4, hs.IPv6} {
+			if b, err := netip.ParseAddr(own); err == nil && b.Unmap() == a.Unmap() {
+				return true
+			}
+		}
+		return false
+	}
+	return hs.ServerName != "" && h == strings.ToLower(hs.ServerName)
+}
+
 // syncWebUIDs tells the EmailZit on this server the uid of a hosting
 // account (empty list when the account is gone or not active), so it counts
 // the websites' mail against the right customer. The answer also says
@@ -213,8 +241,10 @@ func (s *Server) syncWebUIDs(ctx context.Context, c *store.Customer) {
 		}
 	}
 	// signed: EmailZit takes the uids only from this server, and behind
-	// 1:1 NAT our address does not show that (localproof.go)
-	err := s.emailzitCallSigned(ctx, l, http.MethodPut, "/api/v1/customers/"+c.UUID+"/web-uids", map[string]any{"uids": uids}, true)
+	// 1:1 NAT our address does not show that (localproof.go); only a link
+	// whose address is this server gets the proof (D22)
+	signed := linkOnThisServer(s.hostingSettings(ctx), l)
+	err := s.emailzitCallSigned(ctx, l, http.MethodPut, "/api/v1/customers/"+c.UUID+"/web-uids", map[string]any{"uids": uids}, signed)
 	var ez *ezError
 	if err != nil && !(errors.As(err, &ez) && ez.Status == http.StatusNotFound) {
 		s.log.Warn("EmailZit web uids not sent", "customer", c.Username, "err", err)
