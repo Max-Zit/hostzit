@@ -241,6 +241,9 @@ type rbRunArgs struct {
 	// point of the account that is still being made ('restore point
 	// now') instead of failing after backupLockWait
 	Wait bool `json:"wait,omitempty"`
+	// Limit: seconds the restore point may take (0 = the operation's own
+	// limit); the nightly round sets it (D20)
+	Limit int `json:"limit,omitempty"`
 	rbOwner
 }
 
@@ -312,8 +315,29 @@ func lockRBackup(ctx context.Context, account string, long bool) (func(), error)
 // its backup runs (they are part of the restore point).
 func stageDir(account string) string { return backupStage + "/" + account }
 
-// rbackupRun makes a restore point of an account.
+// RBTimeLimitMsg starts the error of a restore point that was stopped at
+// the time limit its request set (rbRunArgs.Limit); the nightly round
+// looks for it (D20).
+const RBTimeLimitMsg = "the restore point was stopped at its time limit"
+
+// rbackupRun makes a restore point of an account, within the request's
+// time limit when it names one (the nightly round: one account with huge
+// or sparse files must not use the whole night).
 func (h *Helper) rbackupRun(ctx context.Context, a rbRunArgs) (any, error) {
+	if a.Limit <= 0 {
+		return h.rbackupRunOnce(ctx, a)
+	}
+	lctx, cancel := context.WithTimeout(ctx, time.Duration(a.Limit)*time.Second)
+	defer cancel()
+	res, err := h.rbackupRunOnce(lctx, a)
+	if err != nil && lctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		return nil, userErr(fmt.Sprintf("%s (%d minutes)", RBTimeLimitMsg, a.Limit/60))
+	}
+	return res, err
+}
+
+// rbackupRunOnce makes the restore point (rbackupRun).
+func (h *Helper) rbackupRunOnce(ctx context.Context, a rbRunArgs) (any, error) {
 	if err := hosting.ValidAccount(a.Account); err != nil {
 		return nil, userErr(err.Error())
 	}

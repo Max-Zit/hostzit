@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,9 @@ type RemoteBackup struct {
 	LastFail  int       `json:"last_fail"`
 	LastError string    `json:"last_error"`
 	Running   bool      `json:"running"`
+	// Slow: accounts whose restore point hit the time limit in the last
+	// round; they go last in the next one (D20)
+	Slow []string `json:"slow,omitempty"`
 }
 
 func (s *Server) remoteBackup(ctx context.Context) RemoteBackup {
@@ -235,7 +239,7 @@ func (s *Server) remoteBackupRound(ctx context.Context, now bool) {
 	}
 	// the round's state; only these fields are written back (an
 	// administrator may change the settings while the round runs)
-	st := roundStatus{Running: true, LastRun: s.now()}
+	st := roundStatus{Running: true, LastRun: s.now(), Slow: rb.Slow}
 	s.saveRoundStatus(ctx, st)
 	finish := func() {
 		st.Running = false
@@ -258,14 +262,39 @@ func (s *Server) remoteBackupRound(ctx context.Context, now bool) {
 		finish()
 		return
 	}
-	for _, c := range customers {
-		if err := s.backupPointWait(ctx, "system", dest, c, true); err != nil {
+	// D20: accounts that hit the time limit last night go last, each
+	// restore point has a limit of its own and the round a budget, so one
+	// account with huge or sparse files cannot cost the others their point
+	start := s.now()
+	var slow, skipped []string
+	for _, c := range slowLast(customers, rb.Slow) {
+		limit := min(rbAccountLimit, rbRoundBudget-s.now().Sub(start))
+		if limit < time.Minute {
+			st.LastFail++
+			skipped = append(skipped, c.Username)
+			_ = s.store.Audit(ctx, "system", "local", "backup.remote", "customer:"+c.Username, "not backed up: the round's time budget was used up")
+			continue
+		}
+		if err := s.backupPointWait(ctx, "system", dest, c, limit); err != nil {
 			st.LastFail++
 			st.LastError = c.Username + ": " + storeErr(err)
+			if strings.Contains(err.Error(), helper.RBTimeLimitMsg) {
+				slow = append(slow, c.Username)
+			}
 			_ = s.store.Audit(ctx, "system", "local", "backup.remote", "customer:"+c.Username, "backup failed: "+storeErr(err))
 		} else {
 			st.LastOK++
 		}
+	}
+	st.Slow = slow
+	if len(skipped) > 0 {
+		st.LastError = fmt.Sprintf("the round's time budget of %s was used up; not backed up: %s", fmtHours(rbRoundBudget), strings.Join(skipped, ", "))
+	}
+	if len(slow) > 0 {
+		s.notify(ctx, "remote-backup:slow", nil, "Restore points stopped at the time limit",
+			fmt.Sprintf("The restore points of these accounts took longer than %s and were stopped: %s.\n\n"+
+				"They go last in the next round. Look for very large or sparse files in these accounts "+
+				"(for example a file made with truncate, which restic reads in full).\n", fmtHours(rbAccountLimit), strings.Join(slow, ", ")))
 	}
 	if err := s.call(ctx, "system", "rbackup.forget", map[string]any{"dest": dest, "daily": rb.Keep, "weekly": rb.KeepWeek, "monthly": rb.KeepMonth}, nil); err != nil {
 		st.LastError = "retention: " + storeErr(err)
@@ -274,12 +303,47 @@ func (s *Server) remoteBackupRound(ctx context.Context, now bool) {
 	finish()
 }
 
+// The time limits of the nightly round (D20): one restore point may take
+// rbAccountLimit (less when the round's budget has less left), the whole
+// round rbRoundBudget; accounts after that wait for the next night.
+var (
+	rbAccountLimit = 3 * time.Hour
+	rbRoundBudget  = 10 * time.Hour
+)
+
+// slowLast orders the round: the accounts that hit the time limit in the
+// previous round (slow) go last, the others keep their order.
+func slowLast(list []*store.Customer, slow []string) []*store.Customer {
+	out := make([]*store.Customer, 0, len(list))
+	var late []*store.Customer
+	for _, c := range list {
+		if slices.Contains(slow, c.Username) {
+			late = append(late, c)
+		} else {
+			out = append(out, c)
+		}
+	}
+	return append(out, late...)
+}
+
+// fmtHours writes a limit as "3 hours" (or minutes below an hour).
+func fmtHours(d time.Duration) string {
+	if d < time.Hour {
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	}
+	if d == time.Hour {
+		return "1 hour"
+	}
+	return fmt.Sprintf("%g hours", d.Hours())
+}
+
 // roundStatus are the fields of RemoteBackup a round writes.
 type roundStatus struct {
 	Running          bool
 	LastRun          time.Time
 	LastOK, LastFail int
 	LastError        string
+	Slow             []string
 }
 
 // saveRoundStatus writes the round's state into the settings as they are
@@ -287,7 +351,7 @@ type roundStatus struct {
 func (s *Server) saveRoundStatus(ctx context.Context, st roundStatus) {
 	ctx = context.WithoutCancel(ctx)
 	cur := s.remoteBackup(ctx)
-	cur.Running, cur.LastRun, cur.LastOK, cur.LastFail, cur.LastError = st.Running, st.LastRun, st.LastOK, st.LastFail, st.LastError
+	cur.Running, cur.LastRun, cur.LastOK, cur.LastFail, cur.LastError, cur.Slow = st.Running, st.LastRun, st.LastOK, st.LastFail, st.LastError, st.Slow
 	_ = s.store.SetSetting(ctx, settingRemoteBackup, cur)
 }
 

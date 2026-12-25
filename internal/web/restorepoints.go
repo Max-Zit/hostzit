@@ -98,20 +98,26 @@ func (s *Server) handleRestorePointNow(w http.ResponseWriter, r *http.Request) {
 
 // backupPoint makes one restore point of an account.
 func (s *Server) backupPoint(ctx context.Context, by string, d helper.RemoteDest, c *store.Customer) error {
-	return s.backupPointWait(ctx, by, d, c, false)
+	return s.backupPointWait(ctx, by, d, c, 0)
 }
 
-// backupPointWait is backupPoint; wait (the nightly run) waits up to half
-// an hour for a restore point of the account that is still being made
-// ("restore point now") instead of failing after a few seconds.
-func (s *Server) backupPointWait(ctx context.Context, by string, d helper.RemoteDest, c *store.Customer, wait bool) error {
+// backupPointWait is backupPoint for the nightly round when limit is set:
+// it waits up to half an hour for a restore point of the account that is
+// still being made ("restore point now") instead of failing after a few
+// seconds, and the helper stops the restore point after limit (D20; the
+// error then starts with helper.RBTimeLimitMsg).
+func (s *Server) backupPointWait(ctx context.Context, by string, d helper.RemoteDest, c *store.Customer, limit time.Duration) error {
 	_, dbs, manifest := s.backupRequest(ctx, c)
-	cctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
-	defer cancel()
+	wait := 6 * time.Hour
 	args := rbArgs(d, c, map[string]any{"dbs": dbs, "manifest": manifest})
-	if wait {
+	if limit > 0 {
 		args["wait"] = true
+		args["limit"] = max(int(limit/time.Second), 1)
+		// a little longer than the helper, so its answer arrives
+		wait = limit + 5*time.Minute
 	}
+	cctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	return s.call(cctx, by, "rbackup.run", args, nil)
 }
 
