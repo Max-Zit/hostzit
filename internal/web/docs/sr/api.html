@@ -34,6 +34,7 @@ GET    /api/v1/server/status
 GET    /api/v1/customers/{id}/sites     sajtovi, sertifikati, PHP, WordPress (customers:read ili read)
 GET    /api/v1/certificates             ?expiring_within_days=30 (1–365) — sertifikati celog servera
 GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200) — događaji (read)</pre>
+<p><code>domain</code> u <code>POST /api/v1/customers</code> prati pravila kao kada korisnik dodaje sajt: nije ime servera, nije na ili ispod zone ili sajta drugog naloga (<code>409 domain_taken</code>), nije ispod domena samog servera (<code>400 invalid</code>), i kada <b>Podešavanja → Bezbednost</b> traže da korisnik pokaže da je domen njegov (uključeno podrazumevano), domen mora da pokazuje na ovaj server, da koristi njegove name servere ili da ima TXT zapis naveden u odgovoru (<code>400 domain_unverified</code>; poruka sadrži zapis). Posao ponovo proverava ime kada krene.</p>
 <p><code>PUT /api/v1/customers/{id}/package</code> čuva promenu i primenjuje nalog, a zatim svaki sajt. Kada samo neki sajtovi nisu mogli ponovo da se podese, odgovor je ipak 200 sa korisnikom i <code>warnings</code> (lista tekstova; ti sajtovi zadržavaju stara podešavanja do sledećeg čuvanja); 502 znači da sam nalog nije mogao da se primeni (promena je sačuvana, nalog se prikazuje kao nespreman).</p>
 
 <h2 id="monitoring">Nadzor (FullZit)</h2>

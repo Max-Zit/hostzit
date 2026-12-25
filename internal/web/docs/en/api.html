@@ -34,6 +34,7 @@ GET    /api/v1/server/status
 GET    /api/v1/customers/{id}/sites     websites, certificates, PHP, WordPress (customers:read or read)
 GET    /api/v1/certificates             ?expiring_within_days=30 (1–365) — certificates of the whole server
 GET    /api/v1/events                   ?after=&lt;id&gt;&amp;limit=50 (1–200) — event feed (read)</pre>
+<p>The <code>domain</code> of <code>POST /api/v1/customers</code> follows the rules of a customer adding a website: not a name of the server, not at or below a zone or website of another account (<code>409 domain_taken</code>), not under the server's own domain (<code>400 invalid</code>), and, when <b>Settings → Security</b> asks customers to show that a domain is theirs (on by default), the domain must point at this server, use its name servers or carry the TXT record named in the answer (<code>400 domain_unverified</code>; the message has the record). The job checks the name again when it runs.</p>
 <p><code>PUT /api/v1/customers/{id}/package</code> saves the change and applies the account and then every website. When only some websites could not be set up again, the answer is still 200 with the customer and <code>warnings</code> (a list of texts; those websites keep their old settings until the next save); 502 means the account itself could not be applied (the change is saved, the account shows as not ready).</p>
 
 <h2 id="monitoring">Monitoring (FullZit)</h2>

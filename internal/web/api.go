@@ -477,6 +477,17 @@ func (s *Server) apiCustomerCreate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]apiErr{"error": {Code: "domain_taken", Message: err.Error(), Field: "domain"}})
 			return
 		}
+		// the same rules as a customer adding a website (D7): no name under
+		// the server's own domain, and the ownership proof when it is on
+		nc := &store.Customer{}
+		if err := s.providerName(r.Context(), nc, dom); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]apiErr{"error": {Code: "invalid", Message: err.Error(), Field: "domain"}})
+			return
+		}
+		if err := s.checkOwnership(r.Context(), nc, dom); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]apiErr{"error": {Code: "domain_unverified", Message: err.Error(), Field: "domain"}})
+			return
+		}
 	}
 	if in.ID != "" {
 		if _, err := s.store.CustomerByRef(r.Context(), in.ID); err == nil {

@@ -436,6 +436,11 @@ func (s *Server) createAccount(ctx context.Context, by string, n NewAccount) (*s
 		if _, err := s.store.SiteForName(ctx, d); err == nil {
 			return nil, fmt.Errorf("%s is already used on this server", d)
 		}
+		// again when the job runs (D7): a zone or website of another account
+		// may have appeared since the request was checked
+		if err := s.nameTaken(ctx, 0, d); err != nil {
+			return nil, fmt.Errorf("%s: %w", d, err)
+		}
 	}
 	c, err := s.store.CreateCustomer(ctx, n.NewCustomer)
 	if err != nil {

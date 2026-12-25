@@ -97,6 +97,11 @@ func (s *Server) createStaging(ctx context.Context, by string, c *store.Customer
 			return nil, errors.New("a website with the staging name already exists in your account; delete it first (its files would be replaced)")
 		}
 	}
+	// the name must also not be a name of the server or lie below a zone or
+	// website of another account (D7): a free name there would point at it
+	if err := s.nameTaken(ctx, c.ID, domain); err != nil {
+		return nil, fmt.Errorf("the staging name %s cannot be used: %w", domain, err)
+	}
 	// the staging name in the customer's DNS zone, when it is hosted here
 	addedRecord := false
 	if z, err := s.store.ZoneFor(ctx, liveSite.Domain); err == nil && z.CustomerID == c.ID {

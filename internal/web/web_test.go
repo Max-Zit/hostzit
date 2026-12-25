@@ -482,6 +482,12 @@ func itoa(n int64) string {
 }
 
 func TestAPI(t *testing.T) {
+	// the ownership check (on by default) applies to the API too (D7):
+	// acme.example.org points at this server
+	fr := &fakeResolver{ip: map[string][]net.IPAddr{"acme.example.org": {{IP: net.ParseIP("192.0.2.10")}}}}
+	oldRes := domainResolver
+	domainResolver = fr
+	t.Cleanup(func() { domainResolver = oldRes })
 	e := newEnv(t)
 	a := e.setupAdmin()
 	a.ok("/settings/hosting", url.Values{"mode": {"shared"}, "ipv4": {"192.0.2.10"}, "nameservers": {"ns1.hostzit.test"}, "default_php": {"8.4"}, "grace_days": {"0"}, "panel_url": {"https://panel.hostzit.test:8443"}})
