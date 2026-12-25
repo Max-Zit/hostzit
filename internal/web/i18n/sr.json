@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "najviše 100 zakazanih poslova",
   "at most 20 API tokens per user": "najviše 20 API tokena po korisniku",
   "at most 300 countries": "najviše 300 zemalja",
+  "at most 50 keys": "najviše 50 ključeva",
   "at most 5000 records per zone": "najviše 5000 zapisa po zoni",
   "at most 8 name servers": "najviše 8 name servera",
   "before push from staging": "pre prebacivanja sa staging-a",

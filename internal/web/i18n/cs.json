@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "nejvýše 100 plánovaných úloh",
   "at most 20 API tokens per user": "nejvýše 20 API tokenů na uživatele",
   "at most 300 countries": "nejvýše 300 zemí",
+  "at most 50 keys": "nejvýše 50 klíčů",
   "at most 5000 records per zone": "nejvýše 5000 záznamů na zónu",
   "at most 8 name servers": "nejvýše 8 jmenných serverů",
   "before push from staging": "před přenesením ze staging",

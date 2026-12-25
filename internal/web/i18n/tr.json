@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "en fazla 100 zamanlanmış görev",
   "at most 20 API tokens per user": "kullanıcı başına en fazla 20 API belirteci",
   "at most 300 countries": "en fazla 300 ülke",
+  "at most 50 keys": "en fazla 50 anahtar",
   "at most 5000 records per zone": "bölge başına en fazla 5000 kayıt",
   "at most 8 name servers": "en fazla 8 ad sunucusu",
   "before push from staging": "hazırlıktan aktarmadan önce",

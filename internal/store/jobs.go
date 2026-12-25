@@ -137,21 +137,89 @@ func (s *Store) UseSSOLink(ctx context.Context, tok string) (*User, string, int6
 
 // ---- idempotency keys
 
-// IdempotentResponse returns a stored answer for a key.
-func (s *Store) IdempotentResponse(ctx context.Context, tokenID int64, key string) (int, []byte, bool) {
+// IdemState is what ReserveIdempotent found for a key.
+type IdemState int
+
+const (
+	// IdemReserved: the key is now this request's; run it, then call
+	// FinishIdempotent (or ReleaseIdempotent when nothing is to be kept).
+	IdemReserved IdemState = iota
+	// IdemDone: a first request finished; its answer is returned.
+	IdemDone
+	// IdemRunning: a first request with this key is still running.
+	IdemRunning
+)
+
+// idemWindow is how long an answer is kept; idemStale is how long a
+// reservation counts as running (a request that never finished, e.g. the
+// panel stopped, frees its key after that).
+const (
+	idemWindow = 24 * time.Hour
+	idemStale  = 10 * time.Minute
+)
+
+// ReserveIdempotent takes the key for a request before it runs (D21):
+// the row is inserted first (status 0 = running), so of two parallel
+// requests with the same key only one runs. A finished key answers its
+// stored status and body; a running one IdemRunning.
+func (s *Store) ReserveIdempotent(ctx context.Context, tokenID int64, key string) (IdemState, int, []byte, error) {
+	now := s.now()
+	_, _ = s.db.Exec(ctx, `DELETE FROM idempotency WHERE created_at < $1`, now.Add(-idemWindow))
+	tag, err := s.db.Exec(ctx, `INSERT INTO idempotency(token_id, key, status, body, created_at) VALUES($1,$2,0,''::bytea,$3) ON CONFLICT DO NOTHING`, tokenID, key, now)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if tag.RowsAffected() == 1 {
+		return IdemReserved, 0, nil, nil
+	}
+	// a reservation left behind by a request that never finished, or an
+	// answer past the window: taken over (only one request wins the update)
+	tag, err = s.db.Exec(ctx, `UPDATE idempotency SET status=0, body=''::bytea, created_at=$3
+		WHERE token_id=$1 AND key=$2 AND (created_at < $4 OR status=0 AND created_at < $5)`, tokenID, key, now, now.Add(-idemWindow), now.Add(-idemStale))
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if tag.RowsAffected() == 1 {
+		return IdemReserved, 0, nil, nil
+	}
 	var st int
 	var body []byte
-	err := s.db.QueryRow(ctx, `SELECT status, body FROM idempotency WHERE token_id=$1 AND key=$2 AND created_at > $3`, tokenID, key, s.now().Add(-24*time.Hour)).Scan(&st, &body)
-	if err != nil {
-		return 0, nil, false
+	if err := s.db.QueryRow(ctx, `SELECT status, body FROM idempotency WHERE token_id=$1 AND key=$2`, tokenID, key).Scan(&st, &body); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// removed in between (released by a failed first request): try once more
+			return s.reserveOnce(ctx, tokenID, key, now)
+		}
+		return 0, 0, nil, err
 	}
-	return st, body, true
+	if st == 0 {
+		return IdemRunning, 0, nil, nil
+	}
+	return IdemDone, st, body, nil
 }
 
-// SaveIdempotent stores the answer for a key.
-func (s *Store) SaveIdempotent(ctx context.Context, tokenID int64, key string, status int, body []byte) {
-	_, _ = s.db.Exec(ctx, `INSERT INTO idempotency(token_id, key, status, body, created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, tokenID, key, status, body, s.now())
-	_, _ = s.db.Exec(ctx, `DELETE FROM idempotency WHERE created_at < $1`, s.now().Add(-24*time.Hour))
+func (s *Store) reserveOnce(ctx context.Context, tokenID int64, key string, now time.Time) (IdemState, int, []byte, error) {
+	tag, err := s.db.Exec(ctx, `INSERT INTO idempotency(token_id, key, status, body, created_at) VALUES($1,$2,0,''::bytea,$3) ON CONFLICT DO NOTHING`, tokenID, key, now)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	if tag.RowsAffected() == 1 {
+		return IdemReserved, 0, nil, nil
+	}
+	return IdemRunning, 0, nil, nil
+}
+
+// FinishIdempotent stores the answer of a reserved key.
+func (s *Store) FinishIdempotent(ctx context.Context, tokenID int64, key string, status int, body []byte) {
+	if body == nil {
+		body = []byte{}
+	}
+	_, _ = s.db.Exec(ctx, `UPDATE idempotency SET status=$3, body=$4 WHERE token_id=$1 AND key=$2 AND status=0`, tokenID, key, status, body)
+}
+
+// ReleaseIdempotent frees a reserved key without an answer (a server
+// error: the client may send the request again and it runs again).
+func (s *Store) ReleaseIdempotent(ctx context.Context, tokenID int64, key string) {
+	_, _ = s.db.Exec(ctx, `DELETE FROM idempotency WHERE token_id=$1 AND key=$2 AND status=0`, tokenID, key)
 }
 
 // ---- usage

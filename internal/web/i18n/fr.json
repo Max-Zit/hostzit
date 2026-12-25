@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "au plus 100 tâches planifiées",
   "at most 20 API tokens per user": "au plus 20 jetons d'API par utilisateur",
   "at most 300 countries": "au plus 300 pays",
+  "at most 50 keys": "au plus 50 clés",
   "at most 5000 records per zone": "au plus 5000 enregistrements par zone",
   "at most 8 name servers": "au plus 8 serveurs de noms",
   "before push from staging": "avant le passage depuis la préproduction",

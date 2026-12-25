@@ -307,17 +307,38 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 			apiError(w, http.StatusBadRequest, "invalid", "Idempotency-Key is too long")
 			return
 		}
-		if st, body, ok := s.store.IdempotentResponse(r.Context(), t.ID, key); ok {
+		// the key is reserved before the request runs (D21): the same key
+		// sent twice in parallel runs once; the second gets 409 while the
+		// first runs, and the first answer once it has finished
+		state, st, body, err := s.store.ReserveIdempotent(r.Context(), t.ID, key)
+		switch {
+		case err != nil:
+			s.log.Error("idempotency key", "err", err)
+			apiError(w, http.StatusInternalServerError, "internal", "internal error")
+			return
+		case state == store.IdemDone:
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Idempotent-Replayed", "true")
 			w.WriteHeader(st)
 			_, _ = w.Write(body) // #nosec G705 -- a stored JSON answer of this API, served as application/json
 			return
+		case state == store.IdemRunning:
+			w.Header().Set("Retry-After", "2")
+			apiError(w, http.StatusConflict, "idempotency_key_in_use", "a request with this Idempotency-Key is still running; send it again in a moment to get its answer")
+			return
 		}
 		rc := &recorder{ResponseWriter: w, status: 200}
+		finished := false
+		defer func() {
+			// a server error or a panic: the key is freed, a retry runs again
+			if !finished {
+				s.store.ReleaseIdempotent(context.WithoutCancel(r.Context()), t.ID, key)
+			}
+		}()
 		next(rc, r)
 		if rc.status < 500 {
-			s.store.SaveIdempotent(r.Context(), t.ID, key, rc.status, rc.buf.Bytes())
+			s.store.FinishIdempotent(context.WithoutCancel(r.Context()), t.ID, key, rc.status, rc.buf.Bytes())
+			finished = true
 		}
 	}
 }

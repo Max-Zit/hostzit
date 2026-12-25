@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "не более 100 запланированных задач",
   "at most 20 API tokens per user": "не более 20 API-токенов на пользователя",
   "at most 300 countries": "не более 300 стран",
+  "at most 50 keys": "не более 50 ключей",
   "at most 5000 records per zone": "не более 5000 записей в зоне",
   "at most 8 name servers": "не более 8 серверов имён",
   "before push from staging": "перед переносом из тестовой копии",

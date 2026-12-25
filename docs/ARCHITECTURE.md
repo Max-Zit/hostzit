@@ -248,8 +248,9 @@ with EmailZit (section 11).
 - `GET/POST/PATCH/DELETE /packages`, `GET /server/status`.
 - Slow work (creating an account, terminating) returns `202` with a
   job id; `GET /jobs/{id}` and optional signed webhook to the portal.
-- `Idempotency-Key` on POST, so a retry from the portal never makes two
-  accounts.
+- `Idempotency-Key` on `POST /customers`, so a retry from the portal never
+  makes two accounts; the key is reserved before the request runs, and a
+  second request while the first runs gets `409 idempotency_key_in_use`.
 - Monitoring (read-only, for FullZit): scope `read` (every reading call, no
   write), `GET /zit/info` with a token adds `instance_id` + token info,
   `GET /server/status` adds update / certificate / panel-backup summaries,

@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "najwyżej 100 zaplanowanych zadań",
   "at most 20 API tokens per user": "najwyżej 20 tokenów API na użytkownika",
   "at most 300 countries": "najwyżej 300 krajów",
+  "at most 50 keys": "najwyżej 50 kluczy",
   "at most 5000 records per zone": "najwyżej 5000 rekordów na strefę",
   "at most 8 name servers": "najwyżej 8 serwerów nazw",
   "before push from staging": "przed przeniesieniem ze staging",

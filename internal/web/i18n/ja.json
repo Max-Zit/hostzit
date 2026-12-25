@@ -1371,6 +1371,7 @@
   "at most 100 scheduled jobs": "スケジュールジョブは最大 100 件",
   "at most 20 API tokens per user": "API トークンはユーザーあたり最大 20 個です",
   "at most 300 countries": "最大 300 か国",
+  "at most 50 keys": "キーは最大 50 個",
   "at most 5000 records per zone": "ゾーンあたりのレコードは最大 5000 件",
   "at most 8 name servers": "ネームサーバーは最大 8 つ",
   "before push from staging": "ステージングから反映する前",
