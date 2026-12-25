@@ -2,6 +2,8 @@ package helper
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,13 +133,15 @@ func workerDo(home string, r WorkerReq) (WorkerResp, error) {
 		if limit <= 0 || limit > MaxFileData {
 			limit = MaxFileData
 		}
-		f, err := os.Open(p) // #nosec G304 -- runs as the account inside its cage
+		// without waiting: a FIFO in place of the file must not hold the
+		// worker (and the helper operation that called it)
+		f, err := os.OpenFile(p, os.O_RDONLY|noBlockFile, 0) // #nosec G304 -- runs as the account inside its cage
 		if err != nil {
 			return WorkerResp{}, cleanErr(err, home)
 		}
 		defer f.Close()
 		fi, err := f.Stat()
-		if err != nil || fi.IsDir() {
+		if err != nil || !fi.Mode().IsRegular() {
 			return WorkerResp{}, errors.New("not a file")
 		}
 		if fi.Size() > limit {
@@ -152,12 +156,7 @@ func workerDo(home string, r WorkerReq) (WorkerResp, error) {
 		if p == home {
 			return WorkerResp{}, errors.New("choose a file name")
 		}
-		tmp := filepath.Join(filepath.Dir(p), ".hz-upload-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-		if err := os.WriteFile(tmp, r.Data, 0o644); err != nil { // #nosec G306 -- website files must be readable by the web server group
-			return WorkerResp{}, cleanErr(err, home)
-		}
-		if err := os.Rename(tmp, p); err != nil {
-			_ = os.Remove(tmp)
+		if err := workerWriteFile(p, r.Data, 0o644); err != nil { // website files must be readable by the web server group
 			return WorkerResp{}, cleanErr(err, home)
 		}
 		return WorkerResp{Bytes: int64(len(r.Data))}, nil
@@ -178,24 +177,19 @@ func workerDo(home string, r WorkerReq) (WorkerResp, error) {
 			if !cronScriptName(name) {
 				return WorkerResp{}, errors.New("bad script name")
 			}
-			dst := filepath.Join(p, name)
-			tmp := dst + ".hz-new"
-			if err := os.WriteFile(tmp, []byte(body), 0o700); err != nil { // #nosec G306 -- the account's own script
-				return WorkerResp{}, cleanErr(err, home)
-			}
-			if err := os.Chmod(tmp, 0o700); err != nil { // #nosec G302 -- the job script must be executable by the account; umask may have removed bits
-				_ = os.Remove(tmp)
-				return WorkerResp{}, cleanErr(err, home)
-			}
-			if err := os.Rename(tmp, dst); err != nil {
-				_ = os.Remove(tmp)
+			// the job script must be executable by the account
+			if err := workerWriteFile(filepath.Join(p, name), []byte(body), 0o700); err != nil {
 				return WorkerResp{}, cleanErr(err, home)
 			}
 		}
 		ents, _ := os.ReadDir(p)
 		for _, e := range ents {
-			if _, keep := scripts[e.Name()]; !keep && cronScriptName(e.Name()) {
-				_ = os.Remove(filepath.Join(p, e.Name()))
+			n := e.Name()
+			// left-overs of earlier helpers (<id>.sh.hz-new) and of a
+			// worker that was ended half-way go too (a remove never opens)
+			old, _ := strings.CutSuffix(n, ".hz-new")
+			if _, keep := scripts[n]; (!keep && cronScriptName(n)) || (old != n && cronScriptName(old)) || strings.HasPrefix(n, ".hz-new-") {
+				_ = os.Remove(filepath.Join(p, n))
 			}
 		}
 		return WorkerResp{Count: int64(len(scripts))}, nil
@@ -253,13 +247,75 @@ func workerDo(home string, r WorkerReq) (WorkerResp, error) {
 			return WorkerResp{}, cleanErr(err, home)
 		}
 		if r.Index != "" {
-			if err := os.WriteFile(filepath.Join(p, "index.html"), []byte(r.Index), 0o644); err != nil { // #nosec G306 -- a website page, served by nginx
-				return WorkerResp{}, cleanErr(err, home)
+			// a page the account put there in the meantime stays (a FIFO
+			// or link too: it is never opened)
+			index := filepath.Join(p, "index.html")
+			if _, err := os.Lstat(index); errors.Is(err, fs.ErrNotExist) {
+				if err := workerWriteFile(index, []byte(r.Index), 0o644); err != nil { // a website page, served by nginx
+					return WorkerResp{}, cleanErr(err, home)
+				}
 			}
 		}
 		return WorkerResp{Count: 1}, nil
 	}
 	return WorkerResp{}, errors.New("unknown file operation")
+}
+
+// workerWriteFile replaces dst with data. The account owns the folder and
+// may have put anything at any name in it: a FIFO at a fixed temporary
+// name made os.WriteFile wait forever for a reader, and with it the helper
+// operation (cron.apply holds the helper's config lock). So the data goes
+// into a new file with a random name, opened with O_CREAT|O_EXCL (never an
+// existing file), O_NOFOLLOW (never through a link) and O_NONBLOCK (never
+// waiting), checked to be a regular file, then renamed over dst (a rename
+// replaces a FIFO or link at dst without opening it).
+func workerWriteFile(dst string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dst)
+	var f *os.File
+	var tmp string
+	for i := 0; ; i++ {
+		var rnd [12]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return err
+		}
+		tmp = filepath.Join(dir, ".hz-new-"+hex.EncodeToString(rnd[:]))
+		var err error
+		f, err = os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollowFile|noBlockFile, mode) // #nosec G304 G302 -- runs as the account inside its cage; modes of website files and job scripts
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) || i >= 4 {
+			return err
+		}
+	}
+	fail := func(err error) error {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return fail(err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fail(fmt.Errorf("%s: not a regular file", tmp))
+	}
+	if _, err := f.Write(data); err != nil {
+		return fail(err)
+	}
+	// the umask may have removed bits (a job script must be executable)
+	if err := f.Chmod(mode); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // cleanErr hides the absolute paths in error messages.
@@ -331,7 +387,9 @@ func (h *Helper) files(ctx context.Context, a filesArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.inCage(ctx, a.Account, in, h.HelperBin, "files-worker")
+	// RuntimeMaxSec ends a worker that hangs anyway: the deadline of the
+	// operation ends only systemd-run, not the caged process
+	out, err := h.inCageProps(ctx, a.Account, in, []string{"-p", "RuntimeMaxSec=" + strconv.Itoa(workerMaxSec(a.Req.Op))}, h.HelperBin, "files-worker")
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +401,16 @@ func (h *Helper) files(ctx context.Context, a filesArgs) (any, error) {
 		return nil, userErr(resp.Error)
 	}
 	return resp, nil
+}
+
+// workerMaxSec is how long one worker run may take: deleting or measuring
+// a large tree takes long, one file or folder never does.
+func workerMaxSec(op string) int {
+	switch op {
+	case "delete", "du", "list":
+		return 1500
+	}
+	return 300
 }
 
 // cronScriptName: "<job id>.sh", the scripts cron.apply writes.

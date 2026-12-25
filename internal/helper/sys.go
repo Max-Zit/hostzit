@@ -250,6 +250,17 @@ func (o *OS) Exists(path string) bool {
 }
 
 func (o *OS) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+	return o.RunEnv(ctx, nil, stdin, name, args...)
+}
+
+// runWaitDelay: how long Run waits for the output of a program that ended
+// (or was killed when the operation's time ran out) while something it
+// started still holds that output: systemd-run --pipe hands its output to
+// the unit, and without a limit a unit that hangs held the caller (and the
+// helper's config lock) forever.
+var runWaitDelay = pipeWaitDelay
+
+func (o *OS) RunEnv(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, error) {
 	if o.Runner != nil {
 		return o.Runner(ctx, stdin, name, args...)
 	}
@@ -257,7 +268,8 @@ func (o *OS) Run(ctx context.Context, stdin []byte, name string, args ...string)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
+	cmd.Env = append([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}, env...)
+	cmd.WaitDelay = runWaitDelay
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
@@ -320,6 +332,7 @@ func runToFile(ctx context.Context, f *os.File, name string, args ...string) (st
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root"}
+	cmd.WaitDelay = runWaitDelay
 	err := cmd.Run()
 	return errb.String(), err
 }
