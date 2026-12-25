@@ -85,7 +85,11 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 		return "", errStepUpBlocked
 	}
 	failed := func(how string, err error) (string, error) {
-		s.guard.fail(ctx, ip, panelOf(r), u.Username, "API token confirmation")
+		if how == "authenticator code" {
+			s.guard.failCode(ctx, ip, panelOf(r), u.Username, "API token confirmation")
+		} else {
+			s.guard.fail(ctx, ip, panelOf(r), u.Username, "API token confirmation")
+		}
 		s.audit(r, "api.token.stepup", "user:"+u.Username, "new API token refused: wrong %s", how)
 		return "", err
 	}
@@ -93,6 +97,13 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 		code := strings.ReplaceAll(strings.TrimSpace(r.FormValue("stepup_code")), " ", "")
 		if code == "" {
 			return "", errStepUpCode // not an attempt
+		}
+		// D8: the code counts before it is checked, per user from every
+		// address (the never-blocked ones too)
+		done, allowed := s.guard.beginCode(ctx, ip, panelOf(r), u.Username)
+		defer done()
+		if !allowed {
+			return "", errStepUpBlocked
 		}
 		tf, err := s.store.GetTwoFactor(ctx, u.ID)
 		if err != nil {
@@ -146,7 +157,11 @@ func (s *Server) confirmConnectStepUp(r *http.Request) (string, error) {
 		return "", errStepUpBlocked
 	}
 	failed := func(how string, err error) (string, error) {
-		s.guard.fail(ctx, ip, panelOf(r), u.Username, "FullZit connection confirmation")
+		if how == "authenticator code" {
+			s.guard.failCode(ctx, ip, panelOf(r), u.Username, "FullZit connection confirmation")
+		} else {
+			s.guard.fail(ctx, ip, panelOf(r), u.Username, "FullZit connection confirmation")
+		}
 		s.audit(r, "connect.stepup", "user:"+u.Username, "FullZit connection refused: wrong %s", how)
 		return "", err
 	}
@@ -154,6 +169,13 @@ func (s *Server) confirmConnectStepUp(r *http.Request) (string, error) {
 		code := strings.ReplaceAll(strings.TrimSpace(r.FormValue("stepup_code")), " ", "")
 		if code == "" {
 			return "", errConnectStepUpCode
+		}
+		// D8: the code counts before it is checked, per user from every
+		// address (the never-blocked ones too)
+		done, allowed := s.guard.beginCode(ctx, ip, panelOf(r), u.Username)
+		defer done()
+		if !allowed {
+			return "", errStepUpBlocked
 		}
 		tf, err := s.store.GetTwoFactor(ctx, u.ID)
 		if err != nil {

@@ -13,3 +13,6 @@ ALTER TABLE sso_links ADD COLUMN acting_user_id BIGINT REFERENCES users(id) ON D
 -- "log in as" sessions and links from before name no user: they end
 DELETE FROM sessions WHERE acting_admin <> '';
 DELETE FROM sso_links WHERE created_by LIKE 'admin:%';
+-- D8: codes tried on a password-verified sign-in waiting for its code;
+-- after 5 wrong ones the sign-in ends.
+ALTER TABLE sessions ADD COLUMN code_attempts INTEGER NOT NULL DEFAULT 0;

@@ -389,6 +389,10 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	return true
 }
 
+// maxSessionCodes is how many codes one password-verified sign-in may try
+// before it ends (D8).
+const maxSessionCodes = 5
+
 type twoFAData struct{ Next string }
 
 func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +418,29 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
+	// D8: every code tried on this sign-in counts before it is checked
+	// (parallel requests too); after maxSessionCodes wrong ones the
+	// sign-in ends and the password is needed again
+	endSignIn := func() {
+		_ = s.store.DeleteSession(r.Context(), x.Hash)
+		s.clearSessionCookie(w, r)
+		s.redirectErr(w, r, "/login", errStepUpBlocked.Error())
+	}
+	tried, err := s.store.CountSessionCode(r.Context(), x.Hash)
+	if errors.Is(err, store.ErrNotFound) || tried > maxSessionCodes {
+		endSignIn()
+		return
+	} else if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	// the user's codes count from every address, the never-blocked ones too
+	done, allowed := s.guard.beginCode(r.Context(), ip, panelOf(r), u.Username)
+	defer done()
+	if !allowed {
+		endSignIn()
+		return
+	}
 	code := strings.TrimSpace(r.FormValue("code"))
 	ok, how := false, "authenticator code"
 	if len(strings.ReplaceAll(code, " ", "")) == 6 {
@@ -430,8 +457,13 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		how = "recovery code"
 	}
 	if !ok {
-		s.guard.fail(r.Context(), ip, panelOf(r), u.Username, "second factor")
+		s.guard.failCode(r.Context(), ip, panelOf(r), u.Username, "second factor")
 		s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "wrong second-factor code")
+		if tried >= maxSessionCodes {
+			s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "sign-in ended after %d wrong second-factor codes", tried)
+			endSignIn()
+			return
+		}
 		p.Error = p.T("The code is wrong or was already used.")
 		s.render(w, r, http.StatusUnauthorized, "login2fa", p)
 		return
@@ -576,6 +608,10 @@ type loginGuard struct {
 	// attempts being checked right now, per address key and user key
 	ipsBusy   map[string]int
 	usersBusy map[string]int
+	// codes: wrong second-factor codes per user key, counted from every
+	// address, the never-blocked ones too (D8), and those being checked
+	codes     map[string][]time.Time
+	codesBusy map[string]int
 	// swept: when the maps were last cleared of old entries
 	swept time.Time
 }
@@ -584,7 +620,7 @@ const maxBlock = 7 * 24 * time.Hour
 
 func newLoginGuard(st *store.Store, now func() time.Time) *loginGuard {
 	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{},
-		ipsBusy: map[string]int{}, usersBusy: map[string]int{}}
+		ipsBusy: map[string]int{}, usersBusy: map[string]int{}, codes: map[string][]time.Time{}, codesBusy: map[string]int{}}
 }
 
 func (g *loginGuard) settings(ctx context.Context) SecuritySettings {
@@ -702,6 +738,57 @@ func (g *loginGuard) begin(ctx context.Context, ip, panel, username string) (don
 	}, true
 }
 
+// codeLimit is how many wrong second-factor codes a user may send in the
+// window, from all addresses together.
+func codeLimit(cfg SecuritySettings) int { return 2 * cfg.MaxAttempts }
+
+// beginCode counts a second-factor code that is about to be checked (the
+// code page of a sign-in and every confirmation with a code). Besides
+// begin's address and user limits, it counts the user's codes from every
+// address, also from the never-blocked ones and the server itself: a code
+// has only a million values, and the password alone must not allow
+// unlimited guesses (D8). Codes still being checked count, so a burst
+// cannot pass the limit. ok false: no attempts left.
+func (g *loginGuard) beginCode(ctx context.Context, ip, panel, username string) (done func(), ok bool) {
+	end, ok := g.begin(ctx, ip, panel, username)
+	if !ok {
+		return end, false
+	}
+	cfg := g.settings(ctx)
+	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
+	uk := userKey(panel, username)
+	g.mu.Lock()
+	g.codes[uk] = prune(g.codes[uk], since)
+	if len(g.codes[uk])+g.codesBusy[uk] >= codeLimit(cfg) {
+		g.mu.Unlock()
+		end()
+		return func() {}, false
+	}
+	g.codesBusy[uk]++
+	g.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			end()
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			countDown(g.codesBusy, uk)
+		})
+	}, true
+}
+
+// failCode records a wrong second-factor code: as a failed sign-in (fail)
+// and in the user's code count, whatever the address.
+func (g *loginGuard) failCode(ctx context.Context, ip, panel, username, reason string) {
+	g.fail(ctx, ip, panel, username, reason)
+	cfg := g.settings(ctx)
+	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
+	uk := userKey(panel, username)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.codes[uk] = append(prune(g.codes[uk], since), g.now())
+}
+
 func countDown(m map[string]int, k string) {
 	if m[k] <= 1 {
 		delete(m, k)
@@ -753,7 +840,7 @@ func (g *loginGuard) sweep(since time.Time) {
 		return
 	}
 	g.swept = now
-	for _, m := range []map[string][]time.Time{g.ips, g.users} {
+	for _, m := range []map[string][]time.Time{g.ips, g.users, g.codes} {
 		for k, l := range m {
 			if l = prune(l, since); len(l) == 0 {
 				delete(m, k)
@@ -774,6 +861,7 @@ func (g *loginGuard) success(ip, panel, username string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.users, userKey(panel, username))
+	delete(g.codes, userKey(panel, username))
 }
 
 // clearIP forgets the failures of an address that proved itself another

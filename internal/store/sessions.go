@@ -138,6 +138,16 @@ func (s *Store) MarkSessionCompany(ctx context.Context, x *Session) error {
 	return err
 }
 
+// CountSessionCode notes one more code tried on a password-verified
+// sign-in waiting for its second factor and returns how many were tried,
+// this one included (counted before the code is checked, so parallel
+// requests cannot pass the limit). ErrNotFound: no such sign-in.
+func (s *Store) CountSessionCode(ctx context.Context, hash string) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `UPDATE sessions SET code_attempts=code_attempts+1 WHERE token_hash=$1 AND stage='mfa' RETURNING code_attempts`, hash).Scan(&n)
+	return n, notFound(err)
+}
+
 // EndOtherSessions signs a user out everywhere but in the session keep
 // (a hash, or "" for all) and returns how many sessions ended.
 func (s *Store) EndOtherSessions(ctx context.Context, userID int64, keep string) (int64, error) {

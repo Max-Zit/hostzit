@@ -267,6 +267,14 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, errStepUpBlocked.Error())
 		return
 	}
+	// D8: the code counts before it is checked, per user from every
+	// address (the never-blocked ones too)
+	done, allowed := s.guard.beginCode(r.Context(), clientIP(r), panelOf(r), u.Username)
+	defer done()
+	if !allowed {
+		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, errStepUpBlocked.Error())
+		return
+	}
 	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -277,7 +285,7 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
 	}
 	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "recovery codes")
+		s.guard.failCode(r.Context(), clientIP(r), panelOf(r), u.Username, "recovery codes")
 		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, "The code is wrong or was already used.")
 		return
 	}

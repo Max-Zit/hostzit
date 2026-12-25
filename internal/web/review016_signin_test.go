@@ -283,3 +283,96 @@ func TestSuccessKeepsAddressFailures(t *testing.T) {
 		t.Fatal("the own sign-in reset the address's count")
 	}
 }
+
+// D8: wrong second-factor codes count per sign-in and per user, also from
+// the never-blocked addresses (the test client is on loopback, which is
+// one), and the step-up checks count with them.
+func TestSecondFactorGuessing(t *testing.T) {
+	l := newSigninLab(t)
+	e := l.e
+	ctx := context.Background()
+	secret := auth.NewTOTPSecret()
+	if err := e.st.SetPendingTOTP(ctx, l.cust.UserID, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.EnableTOTP(ctx, l.cust.UserID, 1, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	good, _ := auth.TOTPCode(secret, time.Now().Unix()/30)
+	wrong := "000000"
+	if good == wrong {
+		wrong = "111111"
+	}
+	signIn := func() *client {
+		t.Helper()
+		c := e.client(e.panel.URL)
+		if _, _, loc := c.post("/login", url.Values{"username": {"shop"}, "password": {shopPW}}); !strings.HasPrefix(loc, "/login/2fa") {
+			t.Fatalf("no code asked: %s", loc)
+		}
+		return c
+	}
+	// one sign-in: four wrong codes are answered, the fifth ends it
+	c := signIn()
+	for i := 1; i < maxSessionCodes; i++ {
+		if st, _, _ := c.post("/login/2fa", url.Values{"code": {wrong}}); st != http.StatusUnauthorized {
+			t.Fatalf("wrong code %d: %d", i, st)
+		}
+	}
+	if st, _, loc := c.post("/login/2fa", url.Values{"code": {wrong}}); st != http.StatusSeeOther || loc != "/login" {
+		t.Fatalf("fifth wrong code: %d %s", st, loc)
+	}
+	if st, _, loc := c.post("/login/2fa", url.Values{"code": {good}}); st != http.StatusSeeOther || loc != "/login" {
+		t.Fatalf("the ended sign-in still takes a code: %d %s", st, loc)
+	}
+	// the user: after codeLimit wrong codes in the window even the right
+	// code is refused, from a never-blocked address too
+	c = signIn()
+	for i := 0; i < codeLimit(DefaultSecurity)-maxSessionCodes; i++ {
+		c.post("/login/2fa", url.Values{"code": {wrong}})
+	}
+	c = signIn()
+	if st, _, loc := c.post("/login/2fa", url.Values{"code": {good}}); st != http.StatusSeeOther || loc != "/login" {
+		t.Fatalf("right code after the user's limit: %d %s", st, loc)
+	}
+	// a step-up with a code is held back the same way
+	e.srv.guard.mu.Lock()
+	delete(e.srv.guard.codes, userKey(PanelCustomer, "shop"))
+	e.srv.guard.mu.Unlock()
+	c = signIn()
+	c.ok("/login/2fa", url.Values{"code": {good}})
+	for i := 0; i < codeLimit(DefaultSecurity); i++ {
+		if st, _, _ := c.post("/account/recovery", url.Values{"code": {wrong}}); st != http.StatusBadRequest {
+			t.Fatalf("wrong recovery confirmation %d: %d", i, st)
+		}
+	}
+	later, _ := auth.TOTPCode(secret, time.Now().Unix()/30+1)
+	if st, _, _ := c.post("/account/recovery", url.Values{"code": {later}}); st != http.StatusTooManyRequests {
+		t.Fatalf("recovery confirmation after the limit: %d", st)
+	}
+}
+
+// D8: codes being checked count, also from a never-blocked address, so a
+// burst cannot pass the limit while it is in flight.
+func TestCodeGuardCountsInFlight(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	g := e.srv.guard
+	var dones []func()
+	for i := range codeLimit(DefaultSecurity) {
+		done, ok := g.beginCode(ctx, "127.0.0.1", PanelCustomer, "shop")
+		if !ok {
+			t.Fatalf("code %d refused", i+1)
+		}
+		dones = append(dones, done)
+	}
+	if _, ok := g.beginCode(ctx, "127.0.0.1", PanelCustomer, "shop"); ok {
+		t.Fatal("a code over the limit passed while the others were checked")
+	}
+	for _, d := range dones {
+		d()
+		d() // twice does nothing
+	}
+	if _, ok := g.beginCode(ctx, "127.0.0.1", PanelCustomer, "shop"); !ok {
+		t.Fatal("refused after the checks ended without failures")
+	}
+}
