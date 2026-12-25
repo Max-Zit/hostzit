@@ -131,11 +131,18 @@ table inet hostzit {
     }
     chain output {
         type filter hook output priority 0; policy accept;
-        %[5]s tcp dport { 25, 465, 587 } counter reject with tcp reset%[6]s
+        %[5]s tcp dport { 25, 465, 587 } counter reject with tcp reset
+        %[5]s oif lo tcp dport { %[7]s } counter reject with tcp reset%[6]s
     }
 }
-`, elems(v4), elems(v6), policy, rules, accounts, panelRule)
+`, elems(v4), elems(v6), policy, rules, accounts, panelRule, joinPorts(accountsNoLoopback))
 }
+
+// accountsNoLoopback are services on this server the hosting accounts
+// never use, refused to their processes over loopback: PostgreSQL (5432;
+// HostZit gives customers MariaDB only, and a database there is only
+// password-protected). Not 3306: the customers' own databases are there.
+var accountsNoLoopback = []int{5432}
 
 func joinPorts(l []int) string {
 	s := make([]string, len(l))
