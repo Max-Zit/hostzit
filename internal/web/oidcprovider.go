@@ -49,10 +49,12 @@ type OIDCClient struct {
 type oidcGrant struct {
 	client, redirect, challenge, nonce string
 	userID                             int64
-	customer                           *store.Customer
-	amr                                []string
-	lang                               string
-	authTime, expires                  time.Time
+	// session: the hash of the customer-panel session that approved it
+	session           string
+	customer          *store.Customer
+	amr               []string
+	lang              string
+	authTime, expires time.Time
 }
 
 type oidcState struct {
@@ -260,7 +262,12 @@ func (s *Server) handleOIDCAuthorize(w http.ResponseWriter, r *http.Request) {
 		authTime = x.CreatedAt
 	}
 	code := auth.RandomToken(32)
+	sess := ""
+	if x != nil {
+		sess = x.Hash
+	}
 	idp.put(idp.codes, code, &oidcGrant{client: cl.ID, redirect: cl.RedirectURI, challenge: q.Get("code_challenge"), nonce: q.Get("nonce"), userID: u.ID,
+		session:  sess,
 		customer: c, amr: amr, lang: s.lang(r, u), authTime: authTime, expires: time.Now().Add(oidcCodeTTL)})
 	s.audit(r, "oidc.authorize", "customer:"+c.Username, "signed in to %s", cl.ID)
 	back(url.Values{"code": {code}})
@@ -308,6 +315,12 @@ func (s *Server) handleOIDCToken(w http.ResponseWriter, r *http.Request) {
 		oidcError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 		return
 	}
+	// D10: the customer is checked again (suspended, disabled, signed
+	// out or a new password since the code was given)
+	if !s.oidcGrantValid(r.Context(), g) {
+		oidcError(w, http.StatusBadRequest, "invalid_grant", "the customer can no longer sign in")
+		return
+	}
 	k, kid, err := s.oidcKey(r.Context())
 	if err != nil {
 		oidcError(w, http.StatusInternalServerError, "server_error", "no signing key")
@@ -341,6 +354,24 @@ func (s *Server) handleOIDCToken(w http.ResponseWriter, r *http.Request) {
 	oidcJSON(w, http.StatusOK, map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": int(oidcTokenTTL.Seconds()), "id_token": idt})
 }
 
+// oidcGrantValid: the customer of a grant may still sign in (D10): the
+// user is enabled, the customer active, and the session that approved the
+// grant still exists (a password change ends the other sessions, a
+// suspension and a sign-out end them all). Checked at the token exchange
+// and at every userinfo call, so a 5-minute access token stops answering
+// at once.
+func (s *Server) oidcGrantValid(ctx context.Context, g *oidcGrant) bool {
+	u, err := s.store.UserByID(ctx, g.userID)
+	if err != nil || u.Disabled || !u.IsCustomer() || *u.CustomerID != g.customer.ID {
+		return false
+	}
+	c, err := s.store.CustomerByID(ctx, g.customer.ID)
+	if err != nil || c.Status != store.StatusActive {
+		return false
+	}
+	return g.session != "" && s.store.SessionAlive(ctx, g.session)
+}
+
 // oidcClaims are the profile claims of a grant.
 func (s *Server) oidcClaims(g *oidcGrant) map[string]any {
 	c := map[string]any{"username": g.customer.Username, "amr": g.amr, "ui_locales": g.lang}
@@ -356,7 +387,7 @@ func (s *Server) oidcClaims(g *oidcGrant) map[string]any {
 func (s *Server) handleOIDCUserinfo(w http.ResponseWriter, r *http.Request) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	g := idp.take(idp.access, tok, false)
-	if !ok || g == nil {
+	if !ok || g == nil || !s.oidcGrantValid(r.Context(), g) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		oidcError(w, http.StatusUnauthorized, "invalid_token", "unknown or expired token")
 		return

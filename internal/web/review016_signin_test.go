@@ -56,16 +56,36 @@ func newSigninLab(t *testing.T) *signinLab {
 // claim of userinfo; ok is false when the provider refused.
 func (l *signinLab) amr(t *testing.T, c *client) ([]string, bool) {
 	t.Helper()
-	verifier := "a-long-verifier-of-pkce-0123456789-0123456789-xyz"
+	code, ok := l.code(t, c)
+	if !ok {
+		return nil, false
+	}
+	at, st := l.token(t, code)
+	if st != http.StatusOK {
+		return nil, false
+	}
+	return l.userinfoAMR(t, at)
+}
+
+const oidcVerifier = "a-long-verifier-of-pkce-0123456789-0123456789-xyz"
+
+// code asks the old OIDC provider for a code for the session of c.
+func (l *signinLab) code(t *testing.T, c *client) (string, bool) {
+	t.Helper()
+	verifier := oidcVerifier
 	sum := sha256.Sum256([]byte(verifier))
 	authURL := "/oidc/authorize?" + url.Values{"response_type": {"code"}, "client_id": {"emailzit"}, "redirect_uri": {l.redirect}, "scope": {"openid"},
 		"state": {"st-1"}, "nonce": {"n-1"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode()
 	st, _, loc := c.get(authURL)
 	u, _ := url.Parse(loc)
 	code := u.Query().Get("code")
-	if st != http.StatusSeeOther || code == "" {
-		return nil, false
-	}
+	return code, st == http.StatusSeeOther && code != ""
+}
+
+// token exchanges a code; it returns the access token and the status.
+func (l *signinLab) token(t *testing.T, code string) (string, int) {
+	t.Helper()
+	verifier := oidcVerifier
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {l.redirect}, "code_verifier": {verifier}}
 	req, _ := http.NewRequest(http.MethodPost, l.e.panel.URL+"/oidc/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -78,10 +98,7 @@ func (l *signinLab) amr(t *testing.T, c *client) ([]string, bool) {
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	resp.Body.Close()
 	at, _ := out["access_token"].(string)
-	if resp.StatusCode != http.StatusOK || at == "" {
-		return nil, false
-	}
-	return l.userinfoAMR(t, at)
+	return at, resp.StatusCode
 }
 
 func (l *signinLab) userinfoAMR(t *testing.T, at string) ([]string, bool) {
@@ -374,5 +391,52 @@ func TestCodeGuardCountsInFlight(t *testing.T) {
 	}
 	if _, ok := g.beginCode(ctx, "127.0.0.1", PanelCustomer, "shop"); !ok {
 		t.Fatal("refused after the checks ended without failures")
+	}
+}
+
+// D10: the old OIDC provider checks the customer again at the token
+// exchange and at every userinfo call.
+func TestOIDCProviderRechecksCustomer(t *testing.T) {
+	l := newSigninLab(t)
+	e := l.e
+	ctx := context.Background()
+	c := e.client(e.panel.URL)
+	c.ok("/login", url.Values{"username": {"shop"}, "password": {shopPW}})
+
+	// a new password (from another session) between code and exchange
+	code, ok := l.code(t, c)
+	if !ok {
+		t.Fatal("no code")
+	}
+	if err := e.st.SetPassword(ctx, l.cust.UserID, "another password 123", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, st := l.token(t, code); st != http.StatusBadRequest {
+		t.Fatalf("exchange after a new password: %d", st)
+	}
+
+	// suspended while the access token is valid: userinfo stops at once
+	c = e.client(e.panel.URL)
+	c.ok("/login", url.Values{"username": {"shop"}, "password": {"another password 123"}})
+	code, _ = l.code(t, c)
+	at, st := l.token(t, code)
+	if st != http.StatusOK {
+		t.Fatalf("exchange: %d", st)
+	}
+	if _, ok := l.userinfoAMR(t, at); !ok {
+		t.Fatal("userinfo refused for an active customer")
+	}
+	if err := e.st.SetCustomerStatus(ctx, l.cust.ID, store.StatusSuspended, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.userinfoAMR(t, at); ok {
+		t.Fatal("userinfo still answers for a suspended customer")
+	}
+	// active again: the old token stays dead (its session ended)
+	if err := e.st.SetCustomerStatus(ctx, l.cust.ID, store.StatusActive, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.userinfoAMR(t, at); ok {
+		t.Fatal("userinfo answers again for a token whose session ended")
 	}
 }

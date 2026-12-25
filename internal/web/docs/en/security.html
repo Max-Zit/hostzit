@@ -28,7 +28,7 @@
 <ul>
   <li>Root work only through <b>hostzit-helper</b>, with a fixed list of checked operations; configuration is written from templates, never from customer text.</li>
   <li>Two-factor sign-in (required for administrators), roles, sign-in blocks after failed attempts, allowed networks for the admin panel, company sign-in (OpenID Connect).</li>
-  <li>Setting up an authenticator app in the customer panel (My account → Two-factor sign-in) asks for the current password and signs the customer out everywhere else. The sign-in for EmailZit (and the old OpenID Connect provider) claims the method <code>otp</code> only for a session that passed the code of an authenticator that already existed at that sign-in; a session that has just set one up claims only <code>pwd</code> until the next sign-in, so EmailZit asks for its own code then.</li>
+  <li>Setting up an authenticator app in the customer panel (My account → Two-factor sign-in) asks for the current password and signs the customer out everywhere else. The sign-in for EmailZit (and the old OpenID Connect provider) claims the method <code>otp</code> only for a session that passed the code of an authenticator that already existed at that sign-in; a session that has just set one up claims only <code>pwd</code> until the next sign-in, so EmailZit asks for its own code then. The old provider also checks the customer again when its code is exchanged and at every <code>/oidc/userinfo</code> call: a suspension, a disabled account, a new password or signing out of the panel session stops it at once.</li>
   <li>Hash-chained <a href="/audit">audit log</a>, secrets encrypted at rest, signed updates, four-eyes approval.</li>
 </ul>
 

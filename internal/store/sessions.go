@@ -155,6 +155,14 @@ func (s *Store) EndOtherSessions(ctx context.Context, userID int64, keep string)
 	return tag.RowsAffected(), err
 }
 
+// SessionAlive reports whether a full session (by hash) still exists and
+// has not expired.
+func (s *Store) SessionAlive(ctx context.Context, hash string) bool {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token_hash=$1 AND stage='full' AND expires_at > $2`, hash, s.now()).Scan(&n)
+	return err == nil && n == 1
+}
+
 // DeleteSession signs a session out.
 func (s *Store) DeleteSession(ctx context.Context, hash string) error {
 	_, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash=$1`, hash)
