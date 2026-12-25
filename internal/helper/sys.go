@@ -284,7 +284,9 @@ func (o *OS) RunEnv(ctx context.Context, env []string, stdin []byte, name string
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
+		// hashes and passwords a program echoed (a MariaDB syntax error)
+		// are hidden before the message is cut and goes anywhere
+		msg := redactSecrets(strings.TrimSpace(errb.String()))
 		if len(msg) > 600 {
 			msg = msg[len(msg)-600:]
 		}

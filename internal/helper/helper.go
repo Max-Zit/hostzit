@@ -70,9 +70,11 @@ func New(sys System) *Helper {
 	return h
 }
 
+// logf logs one line; hashes, passwords and keys in it are hidden
+// (redactSecrets), whatever program output a caller put in.
 func (h *Helper) logf(format string, args ...any) {
 	if h.Log != nil {
-		h.Log(format, args...)
+		h.Log("%s", redactSecrets(fmt.Sprintf(format, args...)))
 	}
 }
 
@@ -122,12 +124,14 @@ func (h *Helper) Do(ctx context.Context, req Request) Response {
 	start := time.Now()
 	res, err := o.fn(ctx, req.Args)
 	if err != nil {
+		// the error may carry a program's error output: hashes, passwords
+		// and keys in it are hidden before it is logged or answered
 		h.logf("op=%s req=%s by=%s failed after %s: %v", req.Op, req.ReqID, req.By, time.Since(start).Round(time.Millisecond), err)
 		var ue *UserError
 		if errors.As(err, &ue) {
-			return Response{Error: ue.Msg}
+			return Response{Error: redactSecrets(ue.Msg)}
 		}
-		return Response{Error: err.Error()}
+		return Response{Error: redactSecrets(err.Error())}
 	}
 	if o.change {
 		h.logf("op=%s req=%s by=%s done in %s", req.Op, req.ReqID, req.By, time.Since(start).Round(time.Millisecond))
