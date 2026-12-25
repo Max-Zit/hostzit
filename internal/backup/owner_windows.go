@@ -17,3 +17,6 @@ func fchownLike(*os.File, fs.FileInfo) error { return nil }
 
 // ownerOnlyDir: Windows has no Unix modes to check.
 func ownerOnlyDir(fs.FileInfo) error { return nil }
+
+// freeBytes: not checked on Windows (development only).
+func freeBytes(string) (uint64, bool) { return 0, false }

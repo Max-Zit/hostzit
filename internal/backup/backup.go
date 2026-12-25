@@ -195,6 +195,12 @@ func open(r io.Reader, passphrase string) (*tar.Reader, error) {
 	br := bufio.NewReader(r)
 	head, _ := br.Peek(len(encMagic))
 	var in io.Reader = br
+	if passphrase != "" && string(head) != encMagic {
+		// a passphrase was given, so the backup must be encrypted (D5): a
+		// plain file in its place was not made with that passphrase, and its
+		// admins, secret.key and TLS keys would be restored as root
+		return nil, errors.New("this backup is not encrypted, but a passphrase was given: it was not made with that passphrase (nothing was restored; for a backup made without a passphrase give an empty one)")
+	}
 	if string(head) == encMagic {
 		if passphrase == "" {
 			return nil, errors.New("this backup is encrypted; give its passphrase")
@@ -287,7 +293,11 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 	}
 	defer os.RemoveAll(stage)
 	dbFile := filepath.Join(stage, databaseName)
-	if err := writeFile(dbFile, tr); err != nil {
+	if h.Size > maxDatabaseSize {
+		return nil, fmt.Errorf("the database of the backup is larger than %d GB", maxDatabaseSize>>30)
+	}
+	total := h.Size
+	if err := writeFile(dbFile, tr, h.Size); err != nil {
 		return nil, err
 	}
 	var files []string
@@ -306,7 +316,16 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 		if !ok || h.Typeflag != tar.TypeReg || !safeRel(rel) || slices.Contains(files, rel) {
 			return nil, fmt.Errorf("the backup holds an unexpected entry %q", h.Name)
 		}
-		if err := writeFile(filepath.Join(stage, "files", filepath.FromSlash(rel)), tr); err != nil {
+		if len(files) >= maxDataFiles {
+			return nil, fmt.Errorf("the backup holds more than %d files", maxDataFiles)
+		}
+		if h.Size > maxDataFileSize {
+			return nil, fmt.Errorf("the backup holds a file larger than %d MB: %q", maxDataFileSize>>20, h.Name)
+		}
+		if total += h.Size; total > maxDatabaseSize+maxDataFilesTotal {
+			return nil, errors.New("the backup is larger than a panel backup can be")
+		}
+		if err := writeFile(filepath.Join(stage, "files", filepath.FromSlash(rel)), tr, h.Size); err != nil {
 			return nil, err
 		}
 		files = append(files, rel)
@@ -508,17 +527,32 @@ func safeRel(rel string) bool {
 	return false
 }
 
+// Size caps of a panel backup (D5): the database dump, each file of the
+// data folder (keys and certificates), and the files together.
+const (
+	maxDatabaseSize   = 64 << 30
+	maxDataFileSize   = 16 << 20
+	maxDataFilesTotal = 256 << 20
+	maxDataFiles      = 10000
+	// freeReserve is left free on the disk of the staging folder
+	freeReserve = 512 << 20
+)
+
 // writeFile writes a staged file in Restore's private staging folder: a
-// new file, never through a link.
-func writeFile(dst string, r io.Reader) error {
+// new file, never through a link, of at most size bytes (the size of its
+// tar entry), and only when the disk has room for it.
+func writeFile(dst string, r io.Reader, size int64) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
+	}
+	if free, ok := freeBytes(filepath.Dir(dst)); ok && size >= 0 && uint64(size)+freeReserve > free {
+		return fmt.Errorf("not enough free disk space for the backup next to the data folder (%d MB needed, %d MB free)", (uint64(size)+freeReserve)>>20, free>>20)
 	}
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollow, 0o600) // #nosec G304 -- checked by safeRel, private staging folder
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, r); err != nil { // #nosec G110 -- our own backup; sizes come from its tar headers
+	if _, err := io.Copy(f, io.LimitReader(r, size)); err != nil { // #nosec G110 -- capped by the size checks above
 		_ = f.Close()
 		_ = os.Remove(dst)
 		return err
