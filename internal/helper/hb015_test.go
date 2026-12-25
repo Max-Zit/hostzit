@@ -179,7 +179,43 @@ func TestDBImportDefiners(t *testing.T) {
 		if fr.has("SET USER") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || fr.has("/var/lib/hostzit/private/.hzq-") {
 			t.Fatalf("loader: %v", fr.calls)
 		}
+		// D18: the dump reaches the sandboxed client on stdin, never through
+		// `-e "source <file>"` (which ran \! and source lines of the file)
+		if !importLoaderSandboxed(fr) || fr.has("source ") || loaderStdin(fr) != dump {
+			t.Fatalf("loader not fed on stdin in sandbox mode: %v", fr.calls)
+		}
 	}
+}
+
+// importLoaderSandboxed: every mariadb client of a db.import ran in sandbox
+// mode without LOAD DATA LOCAL and without -e.
+func importLoaderSandboxed(fr *fakeRun) bool {
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	seen := false
+	for _, c := range fr.argv {
+		if !strings.Contains(c, "-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") {
+			continue
+		}
+		seen = true
+		if !strings.Contains(c, " --sandbox --local-infile=0 ") || strings.Contains(c, " -e ") || !strings.Contains(c, "--database=shop_wp") {
+			return false
+		}
+	}
+	return seen
+}
+
+// loaderStdin is what the (last) caged mariadb client got on stdin.
+func loaderStdin(fr *fakeRun) string {
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	in := ""
+	for i, c := range fr.argv {
+		if strings.Contains(c, "-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") {
+			in = fr.stdin[i]
+		}
+	}
+	return in
 }
 
 // A real mariadb-dump with a view, triggers, routines and an event: the
@@ -206,7 +242,7 @@ func TestDBImportLeavesOutObjectsWithOwners(t *testing.T) {
 	if strings.Join(res.LeftOut, ", ") != "trigger orders_bi, trigger orders_au, view big_orders, event purge_log, function order_total, procedure touch_order" || res.File != "hostzit-left-out-shop_wp.sql" {
 		t.Fatalf("answer %+v", res)
 	}
-	if fr.has("SET USER") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || !fr.has("source /tmp/import-") || fr.has("source /home/shop/.hz-import/") {
+	if fr.has("SET USER") || !fr.has("-- /usr/bin/mariadb --defaults-file=/tmp/.hzq-") || !fr.has("-- /usr/bin/cat -- /tmp/import-") || fr.has("source ") || !importLoaderSandboxed(fr) {
 		t.Fatalf("loader: %v", fr.calls)
 	}
 	if !fr.has("-- /usr/bin/mv -f -T -- /tmp/left-out-") || !fr.has("/home/shop/hostzit-left-out-shop_wp.sql") {

@@ -250,7 +250,9 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 	if scan.Refused != "" {
 		return nil, userErr("this database dump is not imported: " + scan.Refused)
 	}
-	src := home + "/" + rel
+	// srcArgv prints the dump that is loaded: the customer's file or the
+	// filtered copy in the account's tmp, read as the account in its cage
+	srcArgv := catArgv
 	var res DBImportResult
 	if len(scan.Definers) > 0 {
 		// views, triggers, routines and events with owners: a copy without
@@ -263,7 +265,7 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		src = "/tmp/" + copyName
+		srcArgv = append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), "/usr/bin/cat", "--", "/tmp/"+copyName)
 		for _, o := range objs {
 			res.LeftOut = append(res.LeftOut, o.String())
 		}
@@ -280,9 +282,14 @@ func (h *Helper) dbImport(ctx context.Context, a dbImportArgs) (any, error) {
 		return nil, err
 	}
 	defer cleanup()
-	out, err := h.inCage(ctx, a.Account, nil, "/usr/bin/mariadb", "--defaults-file=/tmp/"+cnf, a.DB, "-e", "source "+src)
+	// the dump goes to the client on stdin, like a restore point's
+	// (dbRestoreArgv): in sandbox mode (\! system, source and the like in
+	// the customer's SQL are refused) and without LOAD DATA LOCAL; never
+	// `-e "source <file>"`, which ran the client commands of the file
+	client := append(append(append([]string{"systemd-run"}, h.cageArgs(a.Account)...), "--"), dbRestoreArgv("/tmp/"+cnf, a.DB)...)
+	out, err := h.pipe(ctx, srcArgv, client)
 	if err != nil {
-		return nil, userErr("import failed: " + tail(string(out)+" "+err.Error(), 400))
+		return nil, userErr("import failed: " + tail(out+" "+err.Error(), 400))
 	}
 	if len(res.LeftOut) == 0 {
 		return nil, nil
