@@ -30,7 +30,7 @@ const pendingPurpose = "sessions.pending_totp"
 
 var (
 	// ErrLastFactor refuses to remove the only second factor.
-	ErrLastFactor = errors.New("this is your only second factor; add another one first")
+	ErrLastFactor = errors.New("the last authenticator app cannot be removed; add another one first")
 	// ErrTooManyFactors refuses a sixth factor.
 	ErrTooManyFactors = errors.New("an account can have at most 5 second factors; remove one first")
 	// ErrSessionGone refuses a change from a session that ended meanwhile.
@@ -44,6 +44,7 @@ type Factor struct {
 	ID         int64
 	Kind       string
 	Name       string
+	RPID       string // security keys: the host name they work on
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
 }
@@ -130,13 +131,13 @@ func (s *Store) Factors(ctx context.Context, userID int64) ([]Factor, error) {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT id, kind, name, created_at, last_used_at FROM user_factors WHERE user_id=$1 ORDER BY id`, userID)
+	rows, err := tx.Query(ctx, `SELECT id, kind, name, rp_id, created_at, last_used_at FROM user_factors WHERE user_id=$1 ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Factor, error) {
 		var f Factor
-		err := r.Scan(&f.ID, &f.Kind, &f.Name, &f.CreatedAt, &f.LastUsedAt)
+		err := r.Scan(&f.ID, &f.Kind, &f.Name, &f.RPID, &f.CreatedAt, &f.LastUsedAt)
 		return f, err
 	})
 	if err != nil {
@@ -325,15 +326,17 @@ func (s *Store) RemoveFactor(ctx context.Context, userID, id int64, sessionHash 
 	} else if err != nil {
 		return "", err
 	}
-	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM user_factors WHERE user_id=$1`, userID).Scan(&n); err != nil {
+	// security keys stand next to the authenticator apps: the last app
+	// stays (sign-in set-up, step-up forms and a rollback to 0.16 need it)
+	var apps int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM user_factors WHERE user_id=$1 AND kind='totp'`, userID).Scan(&apps); err != nil {
 		return "", err
 	}
-	var name string
-	if err := tx.QueryRow(ctx, `SELECT name FROM user_factors WHERE id=$2 AND user_id=$1`, userID, id).Scan(&name); err != nil {
+	var name, kind string
+	if err := tx.QueryRow(ctx, `SELECT name, kind FROM user_factors WHERE id=$2 AND user_id=$1`, userID, id).Scan(&name, &kind); err != nil {
 		return "", notFound(err)
 	}
-	if n <= 1 {
+	if kind == "totp" && apps <= 1 {
 		return "", ErrLastFactor
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM user_factors WHERE id=$2 AND user_id=$1`, userID, id); err != nil {
@@ -343,4 +346,112 @@ func (s *Store) RemoveFactor(ctx context.Context, userID, id int64, sessionHash 
 		return "", err
 	}
 	return name, tx.Commit(ctx)
+}
+
+// ---- security keys and passkeys (WebAuthn)
+
+// ErrKeyExists refuses a key that is registered already.
+var ErrKeyExists = errors.New("this security key is registered already")
+
+// Key is a registered security key or passkey.
+type Key struct {
+	FactorID  int64
+	Name      string
+	CredID    string // base64url
+	PublicKey []byte // PKIX
+	Alg       int
+	SignCount uint32
+	RPID      string
+}
+
+// Keys lists the security keys of a user, oldest first.
+func (s *Store) Keys(ctx context.Context, userID int64) ([]Key, error) {
+	tx, err := s.lockUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `SELECT id, name, cred_id, public_key, alg, sign_count, rp_id FROM user_factors WHERE user_id=$1 AND kind='webauthn' ORDER BY id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Key, error) {
+		var k Key
+		var n int64
+		err := r.Scan(&k.FactorID, &k.Name, &k.CredID, &k.PublicKey, &k.Alg, &n, &k.RPID)
+		k.SignCount = uint32(n & 0xffffffff) // #nosec G115 -- stored from a uint32
+		return k, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return list, tx.Commit(ctx)
+}
+
+// AddKeyFactor registers a security key. Like AddTOTPFactor it checks the
+// session again in the same transaction and keeps the limit of factors.
+func (s *Store) AddKeyFactor(ctx context.Context, userID int64, sessionHash string, k Key) (int64, error) {
+	name, err := CleanFactorName(k.Name)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := s.lockUser(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM sessions WHERE token_hash=$1 AND user_id=$2 AND stage='full' AND expires_at>$3 FOR UPDATE`,
+		sessionHash, userID, s.now()).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrSessionGone
+	} else if err != nil {
+		return 0, err
+	}
+	var enabled bool
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT u.totp_enabled, (SELECT count(*) FROM user_factors WHERE user_id=$1) FROM users u WHERE u.id=$1`, userID).Scan(&enabled, &n); err != nil {
+		return 0, err
+	}
+	if !enabled || n == 0 {
+		return 0, errors.New("set up two-factor sign-in first")
+	}
+	if n >= MaxFactors {
+		return 0, ErrTooManyFactors
+	}
+	var taken bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_factors WHERE kind='webauthn' AND cred_id=$1)`, k.CredID).Scan(&taken); err != nil {
+		return 0, err
+	}
+	if taken {
+		return 0, ErrKeyExists
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `INSERT INTO user_factors (user_id, kind, name, cred_id, public_key, alg, sign_count, rp_id, created_at)
+		VALUES ($1,'webauthn',$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		userID, name, k.CredID, k.PublicKey, k.Alg, int64(k.SignCount), k.RPID, s.now()).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit(ctx)
+}
+
+// UseKey records a sign-in with a key: the new signature counter must be
+// higher than the stored one (a counter that does not grow points to a
+// cloned key; keys that do not count stay at 0). It reports false when
+// another request used the key with that counter meanwhile.
+func (s *Store) UseKey(ctx context.Context, userID, factorID int64, count uint32, now time.Time) (bool, error) {
+	tx, err := s.lockUser(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE user_factors SET sign_count=$3, last_used_at=$4
+		WHERE id=$2 AND user_id=$1 AND kind='webauthn' AND (sign_count < $3 OR ($3 = 0 AND sign_count = 0))`,
+		userID, factorID, int64(count), now)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	return true, tx.Commit(ctx)
 }

@@ -1,0 +1,21 @@
+{{template "app" .}}
+{{define "content"}}
+<h1>{{.T "Add a security key"}}</h1>
+<section class="panel">
+{{if .Data.Usable}}
+<p class="muted">{{.T "A security key (YubiKey and similar), Windows Hello or a passkey on your phone can sign you in instead of a code. It works only on this address:"}} <code>{{.Data.Host}}</code></p>
+<form method="post" action="/account/2fa/key/begin" class="stack" data-webauthn-register data-unsupported="{{.T "This browser cannot use security keys."}}">
+  <label>{{.T "Name"}}<input name="name" required maxlength="60" placeholder="{{.T "for example: YubiKey"}}"></label>
+  <label>{{.T "Current password"}}<input type="password" name="current" required autocomplete="current-password"></label>
+  <label>{{.T "Code from one of your apps, or a recovery code"}}<input name="existing_code" required autocomplete="one-time-code" maxlength="10" class="code" placeholder="123456"><small>{{.T "An open browser alone cannot add a key: the password and a code of an app you already have confirm it."}}</small></label>
+  <p class="small muted" data-webauthn-msg role="status"></p>
+  <div class="row"><button class="primary">{{template "icon" "key"}}{{.T "Add the key"}}</button> <a class="btn ghost" href="/account#factors">{{.T "Cancel"}}</a></div>
+</form>
+<noscript><p class="flash warn">{{.T "Adding a security key needs JavaScript."}}</p></noscript>
+{{else}}
+<p>{{.T "Security keys need an HTTPS address with a host name, not an IP address."}}</p>
+<p class="muted">{{.T "Open this panel through its host name (for example the server name with a certificate) and add the key there. The authenticator apps work everywhere."}}</p>
+<p><a class="btn ghost" href="/account#factors">{{.T "Back"}}</a></p>
+{{end}}
+</section>
+{{end}}

@@ -275,3 +275,101 @@ document.addEventListener("DOMContentLoaded", function () {
   sel.addEventListener("change", show);
   show();
 });
+
+// Security keys and passkeys (WebAuthn): adding a key on the account page
+// and signing in with one on the code page. The server checks everything;
+// this only passes the browser's answers on.
+document.addEventListener("DOMContentLoaded", function () {
+  "use strict";
+  var reg = document.querySelector("form[data-webauthn-register]");
+  var login = document.querySelector("[data-webauthn-login]");
+  if (!reg && !login) return;
+  function b64u(buf) {
+    var s = "", b = new Uint8Array(buf);
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function unb64u(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var r = atob(s), b = new Uint8Array(r.length);
+    for (var i = 0; i < r.length; i++) b[i] = r.charCodeAt(i);
+    return b.buffer;
+  }
+  function say(box, text) {
+    var m = box.querySelector("[data-webauthn-msg]");
+    if (m) m.textContent = text || "";
+  }
+  function post(url, body, json) {
+    return fetch(url, {
+      method: "POST", credentials: "same-origin",
+      headers: json ? { "Content-Type": "application/json" } : { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+        return d;
+      });
+    });
+  }
+  var noKeys = !window.PublicKeyCredential || !navigator.credentials;
+  if (reg) {
+    if (noKeys) { say(reg, reg.getAttribute("data-unsupported") || "This browser cannot use security keys."); }
+    reg.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (noKeys) return;
+      var btn = reg.querySelector("button.primary");
+      if (btn) btn.disabled = true;
+      say(reg, "");
+      post(reg.action, new URLSearchParams(new FormData(reg)).toString(), false).then(function (o) {
+        return navigator.credentials.create({ publicKey: {
+          challenge: unb64u(o.challenge),
+          rp: { id: o.rp_id, name: o.rp_name },
+          user: { id: unb64u(o.user_id), name: o.user_name, displayName: o.user_name },
+          pubKeyCredParams: o.algs.map(function (a) { return { type: "public-key", alg: a }; }),
+          excludeCredentials: o.exclude.map(function (c) { return { type: c.type, id: unb64u(c.id) }; }),
+          authenticatorSelection: { userVerification: "preferred", residentKey: "discouraged" },
+          attestation: "none", timeout: 120000
+        } });
+      }).then(function (cred) {
+        return post("/account/2fa/key/finish", JSON.stringify({
+          id: b64u(cred.rawId),
+          client_data: b64u(cred.response.clientDataJSON),
+          attestation: b64u(cred.response.attestationObject)
+        }), true);
+      }).then(function (d) {
+        window.location = d.next || "/account#factors";
+      }).catch(function (e) {
+        say(reg, e && e.message ? e.message : String(e));
+        if (btn) btn.disabled = false;
+      });
+    });
+  }
+  if (login) {
+    var go = login.querySelector("[data-webauthn-go]");
+    if (noKeys) { login.hidden = true; return; }
+    go.addEventListener("click", function () {
+      go.disabled = true;
+      say(login, "");
+      post("/login/2fa/key/begin", "", false).then(function (o) {
+        return navigator.credentials.get({ publicKey: {
+          challenge: unb64u(o.challenge), rpId: o.rp_id, timeout: 120000, userVerification: "preferred",
+          allowCredentials: o.allow.map(function (c) { return { type: c.type, id: unb64u(c.id) }; })
+        } });
+      }).then(function (a) {
+        return post("/login/2fa/key/finish", JSON.stringify({
+          id: b64u(a.rawId),
+          client_data: b64u(a.response.clientDataJSON),
+          authenticator_data: b64u(a.response.authenticatorData),
+          signature: b64u(a.response.signature),
+          next: login.getAttribute("data-next") || "/"
+        }), true);
+      }).then(function (d) {
+        window.location = d.next || "/";
+      }).catch(function (e) {
+        say(login, e && e.message ? e.message : String(e));
+        go.disabled = false;
+      });
+    });
+  }
+});

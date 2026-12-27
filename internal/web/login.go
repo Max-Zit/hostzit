@@ -393,7 +393,12 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 // before it ends (D8).
 const maxSessionCodes = 5
 
-type twoFAData struct{ Next string }
+// twoFAData: Keys tells the page to offer the user's security keys that
+// work on this address.
+type twoFAData struct {
+	Next string
+	Keys bool
+}
 
 func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 	x, u := s.mfaUser(r)
@@ -406,6 +411,9 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := &twoFAData{Next: safeNext(r.FormValue("next"))}
+	if keys, _, _, err := s.keysHere(r, u); err == nil {
+		d.Keys = len(keys) > 0
+	}
 	p := &Page{Title: "Two-factor sign-in", Data: d, Lang: s.lang(r, u)}
 	if r.Method == http.MethodGet {
 		s.render(w, r, http.StatusOK, "login2fa", p)

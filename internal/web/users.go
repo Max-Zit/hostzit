@@ -188,8 +188,10 @@ type accountData struct {
 	Current  string
 	Codes    []string
 	Tokens   []store.APIToken
-	// Factors are the authenticator apps of the user (M1)
-	Factors  []store.Factor
+	// Factors are the authenticator apps and security keys of the user (M1)
+	Factors []store.Factor
+	// Apps counts the authenticator apps among them (the last one stays)
+	Apps     int
 	NewToken string // shown once after it is created
 	// LinkTokens are the tokens of EmailZit links (id → EmailZit's name)
 	LinkTokens map[int64]string
@@ -212,6 +214,11 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 		if d.Factors, err = s.store.Factors(r.Context(), u.ID); err != nil {
 			s.serverError(w, r, err)
 			return
+		}
+		for _, f := range d.Factors {
+			if f.Kind == "totp" {
+				d.Apps++
+			}
 		}
 	}
 	if d.Tokens, err = s.store.APITokens(r.Context(), u.ID); err != nil {

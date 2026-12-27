@@ -201,15 +201,22 @@ func (s *Server) handleFactorRemove(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	found := false
-	for _, f := range list {
-		found = found || f.ID == id
+	var target *store.Factor
+	apps := 0
+	for i, f := range list {
+		if f.ID == id {
+			target = &list[i]
+		}
+		if f.Kind == "totp" {
+			apps++
+		}
 	}
-	if !found {
+	if target == nil {
 		s.notFound(w, r)
 		return
 	}
-	if len(list) <= 1 {
+	// security keys stand next to the apps: the last app stays
+	if target.Kind == "totp" && apps <= 1 {
 		s.redirectErr(w, r, "/account#factors", store.ErrLastFactor.Error())
 		return
 	}
@@ -234,10 +241,10 @@ func (s *Server) handleFactorRemove(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/account#factors", err.Error())
 		return
 	}
-	s.audit(r, "2fa.factor.remove", "user:"+u.Username, "authenticator app %q removed (confirmed with the password and a %s)", name, how)
-	s.mailFactorChange(r, u, "An authenticator app was removed from your account",
-		fmt.Sprintf("The authenticator app %q was removed from your account %s from the address %s.", name, u.Username, clientIP(r)))
-	s.redirect(w, r, "/account#factors", "Authenticator app removed.")
+	s.audit(r, "2fa.factor.remove", "user:"+u.Username, "second factor %q (%s) removed (confirmed with the password and a %s)", name, target.Kind, how)
+	s.mailFactorChange(r, u, "A second factor was removed from your account",
+		fmt.Sprintf("The second factor %q was removed from your account %s from the address %s.", name, u.Username, clientIP(r)))
+	s.redirect(w, r, "/account#factors", "Second factor removed.")
 }
 
 // mailFactorChange tells the user about a new or removed second factor,

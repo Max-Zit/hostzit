@@ -90,7 +90,9 @@ type Server struct {
 	resolving atomic.Bool
 	ezAsked   sync.Map // customer UUID → when applyCustomer last asked the EmailZit servers
 	jobs      sync.WaitGroup
-	applyMu   sync.Map // customer id → *sync.Mutex (one change at a time per account)
+	// keyChallenges: session → the open WebAuthn challenge (M1)
+	keyChallenges keyChallenges
+	applyMu       sync.Map // customer id → *sync.Mutex (one change at a time per account)
 	// limitMu: customer id → *sync.Mutex held around "count, then insert"
 	// of the package limits (websites, databases, zones, applications, Git)
 	limitMu sync.Map
@@ -326,6 +328,8 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("GET /login/2fa", s.handleLogin2FA)
 	mux.HandleFunc("POST /login/2fa", s.handleLogin2FA)
+	mux.HandleFunc("POST /login/2fa/key/begin", s.handleLoginKeyBegin)
+	mux.HandleFunc("POST /login/2fa/key/finish", s.handleLoginKeyFinish)
 	mux.HandleFunc("GET /login/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /login/enroll", s.handleEnroll)
 
@@ -366,6 +370,9 @@ func (s *Server) AdminHandler() http.Handler {
 	app("POST /account/2fa/add", s.handleFactorAdd)
 	app("POST /account/2fa/{id}/rename", s.handleFactorRename)
 	app("POST /account/2fa/{id}/remove", s.handleFactorRemove)
+	app("GET /account/2fa/key", s.handleKeyPage)
+	app("POST /account/2fa/key/begin", s.handleKeyBegin)
+	app("POST /account/2fa/key/finish", s.handleKeyFinish)
 	admin("POST /account/tokens", s.handleAPITokenCreate)
 	admin("POST /account/tokens/{id}/delete", s.handleAPITokenDelete)
 	admin("GET /users", s.handleUsers)
@@ -401,6 +408,8 @@ func (s *Server) CustomerHandler() http.Handler {
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("GET /login/2fa", s.handleLogin2FA)
 	mux.HandleFunc("POST /login/2fa", s.handleLogin2FA)
+	mux.HandleFunc("POST /login/2fa/key/begin", s.handleLoginKeyBegin)
+	mux.HandleFunc("POST /login/2fa/key/finish", s.handleLoginKeyFinish)
 	mux.HandleFunc("GET /login/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /login/enroll", s.handleEnroll)
 	mux.HandleFunc("GET /sso/{token}", s.handleSSO)
@@ -451,6 +460,9 @@ func (s *Server) CustomerHandler() http.Handler {
 	c("POST /account/2fa/add", s.handleFactorAdd)
 	c("POST /account/2fa/{id}/rename", s.handleFactorRename)
 	c("POST /account/2fa/{id}/remove", s.handleFactorRemove)
+	c("GET /account/2fa/key", s.handleKeyPage)
+	c("POST /account/2fa/key/begin", s.handleKeyBegin)
+	c("POST /account/2fa/key/finish", s.handleKeyFinish)
 	s.customerMore(mux, c)
 	return s.secure(s.aclCheck(s.PanelACL, s.csrf(s.loadSession(PanelCustomer, mux))))
 }
