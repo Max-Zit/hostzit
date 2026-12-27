@@ -290,3 +290,30 @@ func TestFactorsFollowOlderVersion(t *testing.T) {
 		t.Fatalf("%d apps after 0.16 switched it off", n)
 	}
 }
+
+// M1: the admin panel shows the same list for staff (no switch-off there).
+func TestStaffFactorList(t *testing.T) {
+	l := newFactorLab(t)
+	ctx := context.Background()
+	id := l.e.userID("root1")
+	secret := auth.NewTOTPSecret()
+	if err := l.e.st.SetPendingTOTP(ctx, id, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.e.st.EnableTOTP(ctx, id, 0, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	a := l.e.client(l.e.admin.URL)
+	if _, _, loc := a.post("/login", url.Values{"username": {"root1"}, "password": {"correct horse battery"}}); !strings.HasPrefix(loc, "/login/2fa") {
+		t.Fatalf("no code asked: %s", loc)
+	}
+	l.tick()
+	a.post("/login/2fa", url.Values{"code": {l.codeOf(secret)}})
+	body := a.page("/account")
+	if !strings.Contains(body, `id="factors"`) || strings.Contains(body, "/account/2fa/off") {
+		t.Fatal("admin account page: no list, or a switch-off")
+	}
+	if m := secretRE.FindStringSubmatch(a.page("/account/2fa/add")); m == nil {
+		t.Fatal("no add page in the admin panel")
+	}
+}

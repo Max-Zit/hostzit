@@ -7,7 +7,7 @@
   <button type="button" class="primary" data-webauthn-go>{{template "icon" "key"}}{{.T "Use a security key"}}</button>
   <p class="small muted" data-webauthn-msg role="status"></p>
 </div>
-<hr>
+<div class="or-line" role="separator"></div>
 {{end}}
 <p class="muted">{{.T "Enter the 6-digit code from your authenticator app, or one of your recovery codes."}}</p>
 <form method="post" action="/login/2fa" class="stack">
