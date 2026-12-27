@@ -105,13 +105,10 @@ func (s *Server) confirmTokenStepUp(r *http.Request) (string, error) {
 		if !allowed {
 			return "", errStepUpBlocked
 		}
-		tf, err := s.store.GetTwoFactor(ctx, u.ID)
+		// M1: a code of any of the user's authenticator apps
+		_, ok, err := s.store.VerifyTOTP(ctx, u.ID, code, s.now())
 		if err != nil {
 			return "", err
-		}
-		step, ok := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep)
-		if ok {
-			ok, _ = s.store.UseTOTPStep(ctx, u.ID, step)
 		}
 		if !ok {
 			return failed("authenticator code", errStepUpCode)
@@ -177,13 +174,10 @@ func (s *Server) confirmConnectStepUp(r *http.Request) (string, error) {
 		if !allowed {
 			return "", errStepUpBlocked
 		}
-		tf, err := s.store.GetTwoFactor(ctx, u.ID)
+		// M1: a code of any of the user's authenticator apps
+		_, ok, err := s.store.VerifyTOTP(ctx, u.ID, code, s.now())
 		if err != nil {
 			return "", err
-		}
-		step, ok := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep)
-		if ok {
-			ok, _ = s.store.UseTOTPStep(ctx, u.ID, step)
 		}
 		if !ok {
 			return failed("authenticator code", errConnectStepUpCode)

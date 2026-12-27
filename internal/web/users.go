@@ -188,6 +188,8 @@ type accountData struct {
 	Current  string
 	Codes    []string
 	Tokens   []store.APIToken
+	// Factors are the authenticator apps of the user (M1)
+	Factors  []store.Factor
 	NewToken string // shown once after it is created
 	// LinkTokens are the tokens of EmailZit links (id → EmailZit's name)
 	LinkTokens map[int64]string
@@ -206,6 +208,12 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 	}
 	d.Sessions, d.Current = list, sessionFrom(r).Hash
 	d.LinkTokens = s.linkTokenNames(r.Context())
+	if u.TOTPEnabled {
+		if d.Factors, err = s.store.Factors(r.Context(), u.ID); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+	}
 	if d.Tokens, err = s.store.APITokens(r.Context(), u.ID); err != nil {
 		s.serverError(w, r, err)
 		return
@@ -275,14 +283,11 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, errStepUpBlocked.Error())
 		return
 	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
+	// M1: a code of any of the user's authenticator apps
+	_, ok, err := s.store.VerifyTOTP(r.Context(), u.ID, r.FormValue("code"), s.now())
 	if err != nil {
 		s.serverError(w, r, err)
 		return
-	}
-	step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), tf.LastStep)
-	if ok {
-		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
 	}
 	if !ok {
 		s.guard.failCode(r.Context(), clientIP(r), panelOf(r), u.Username, "recovery codes")

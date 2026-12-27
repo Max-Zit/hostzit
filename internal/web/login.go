@@ -443,21 +443,29 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 	}
 	code := strings.TrimSpace(r.FormValue("code"))
 	ok, how := false, "authenticator code"
+	slip := false
 	if len(strings.ReplaceAll(code, " ", "")) == 6 {
-		tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
+		// M1: every authenticator app of the user, one check after the other
+		app, good, err := s.store.VerifyTOTP(r.Context(), u.ID, code, s.now())
 		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}
-		if step, good := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep); good {
-			ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
+		ok = good
+		if ok {
+			how = "authenticator code (" + app + ")"
+		} else {
+			// the same code sent twice is a slip, not a guess
+			slip = s.store.TOTPCodeUsed(r.Context(), u.ID, code, s.now())
 		}
 	} else if code != "" {
 		ok, _ = s.store.UseRecoveryCode(r.Context(), u.ID, code)
 		how = "recovery code"
 	}
 	if !ok {
-		s.guard.failCode(r.Context(), ip, panelOf(r), u.Username, "second factor")
+		if !slip {
+			s.guard.failCode(r.Context(), ip, panelOf(r), u.Username, "second factor")
+		}
 		s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "wrong second-factor code")
 		if tried >= maxSessionCodes {
 			s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "sign-in ended after %d wrong second-factor codes", tried)

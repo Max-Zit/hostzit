@@ -280,19 +280,29 @@ func (s *Store) SetPendingTOTP(ctx context.Context, userID int64, secret string)
 // EnableTOTP confirms the pending secret with a valid code and stores the
 // hashes of new recovery codes.
 func (s *Store) EnableTOTP(ctx context.Context, userID, step int64, recoveryHashes []string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=true, totp_last_step=$2, recovery_codes=$3 WHERE id=$1 AND NOT totp_enabled AND totp_secret<>''`,
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=true, totp_last_step=$2, recovery_codes=$3 WHERE id=$1 AND NOT totp_enabled AND totp_secret<>''`,
 		userID, step, recoveryHashes)
-	if err == nil && tag.RowsAffected() == 0 {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
 		return errors.New("no pending two-factor setup")
 	}
-	return err
-}
-
-// UseTOTPStep records the last accepted step; it fails when another
-// request used the same or a later step in the meantime (no replay).
-func (s *Store) UseTOTPStep(ctx context.Context, userID, step int64) (bool, error) {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_last_step=$2 WHERE id=$1 AND totp_last_step<$2`, userID, step)
-	return err == nil && tag.RowsAffected() == 1, err
+	// M1: the first authenticator app is the first entry of the list
+	// (the same sealed secret, so the users columns mirror it)
+	if _, err := tx.Exec(ctx, `DELETE FROM user_factors WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO user_factors (user_id, kind, name, secret, last_step, created_at)
+		SELECT id, 'totp', 'Authenticator app', totp_secret, totp_last_step, $2 FROM users WHERE id=$1`, userID, s.now()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // UseRecoveryCode consumes a recovery code.
@@ -311,15 +321,26 @@ func (s *Store) SetRecoveryCodes(ctx context.Context, userID int64, hashes []str
 // ResetTwoFactor removes the second factor (an administrator does this for
 // a user who lost the phone); the user sets it up again at the next sign-in.
 func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 OR acting_user_id=$1`, userID)
-	return err
+	// M1: every authenticator app goes, not only the first
+	if _, err := tx.Exec(ctx, `DELETE FROM user_factors WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 OR acting_user_id=$1`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // StaffByEmail finds an administrator, operator or viewer by e-mail address.

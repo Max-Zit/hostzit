@@ -20,16 +20,39 @@
   </form>
 </section>
 {{if not .User.MustChangePassword}}
-{{if not .IsAdminPanel}}
+{{if .User.TOTPEnabled}}
+<section class="panel" id="factors">
+  <h2>{{template "icon" "shield"}}{{.T "Two-factor sign-in"}}</h2>
+  <p>{{.T "Two-factor sign-in is on: you need your password and a code from one of your authenticator apps."}}</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{.T "Authenticator app"}}</th><th class="hide-sm">{{.T "Added"}}</th><th>{{.T "Last used"}}</th><th></th></tr></thead>
+    <tbody>{{range .Data.Factors}}<tr>
+      <td>{{template "icon" "phone"}} {{.Name}}</td>
+      <td class="hide-sm muted">{{$.Time .CreatedAt}}</td>
+      <td class="muted">{{$.Time .LastUsedAt}}</td>
+      <td class="actions">
+        <details class="pop right"><summary class="btn ghost sm" title="{{$.T "Rename"}}">{{template "icon" "edit"}}</summary><div class="pop-body"><form method="post" action="/account/2fa/{{.ID}}/rename" class="row"><input name="name" value="{{.Name}}" required maxlength="60" aria-label="{{$.T "Name"}}"><button class="secondary">{{$.T "Save"}}</button></form></div></details>
+        {{if gt (len $.Data.Factors) 1}}<details class="pop right"><summary class="btn ghost sm danger" title="{{$.T "Remove"}}">{{template "icon" "trash"}}</summary><div class="pop-body">
+          <form method="post" action="/account/2fa/{{.ID}}/remove" class="stack" data-confirm="{{$.T "Remove this authenticator app?"}}">
+            <input type="password" name="current" required autocomplete="current-password" placeholder="{{$.T "Current password"}}" aria-label="{{$.T "Current password"}}">
+            <input name="existing_code" required autocomplete="one-time-code" maxlength="10" class="code" placeholder="123456" aria-label="{{$.T "Code from one of your apps, or a recovery code"}}">
+            <button class="danger sm">{{template "icon" "trash"}}{{$.T "Remove"}}</button>
+          </form>
+        </div></details>{{end}}
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  <p class="mt">{{if lt (len .Data.Factors) 5}}<a class="btn secondary" href="/account/2fa/add">{{template "icon" "plus"}}{{.T "Add an authenticator app"}}</a>{{else}}<span class="muted">{{.T "An account can have at most 5 authenticator apps."}}</span>{{end}}</p>
+  <p class="small muted">{{.T "Each app has its own key, so a lost phone is removed alone. The last app cannot be removed."}}</p>
+  {{if not .IsAdminPanel}}
+  <form method="post" action="/account/2fa/off" class="row mt" data-confirm="{{.T "Switch off two-factor sign-in?"}}"><input type="password" name="current" required autocomplete="current-password" placeholder="{{.T "Current password"}}" aria-label="{{.T "Current password"}}"><button class="ghost">{{.T "Switch off"}}</button></form>
+  {{end}}
+</section>
+{{else if not .IsAdminPanel}}
 <section class="panel">
   <h2>{{template "icon" "shield"}}{{.T "Two-factor sign-in"}}</h2>
-  {{if .User.TOTPEnabled}}
-  <p>{{.T "Two-factor sign-in is on: you need your password and a code from your authenticator app."}}</p>
-  <form method="post" action="/account/2fa/off" class="row" data-confirm="{{.T "Switch off two-factor sign-in?"}}"><input type="password" name="current" required autocomplete="current-password" placeholder="{{.T "Current password"}}" aria-label="{{.T "Current password"}}"><button class="ghost">{{.T "Switch off"}}</button></form>
-  {{else}}
   <p class="muted">{{.T "Protect your websites with a second factor: a code from an authenticator app on your phone."}}</p>
   <a class="btn primary" href="/account/2fa">{{.T "Set up two-factor sign-in"}}</a>
-  {{end}}
 </section>
 {{end}}
 {{if .User.TOTPEnabled}}
