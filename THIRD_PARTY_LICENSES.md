@@ -15,7 +15,7 @@ Its programs contain the following components under their own licenses, all comp
 | github.com/jackc/puddle/v2 | v2.2.3 | MIT |
 | github.com/kr/fs | v0.1.0 | BSD-3-Clause |
 | github.com/lib/pq | v1.10.9 | MIT |
-| github.com/oschwald/maxminddb-golang/v2 | v2.10.0 | ISC |
+| github.com/oschwald/maxminddb-golang/v2 | v2.10.1 | ISC |
 | github.com/pkg/sftp | v1.13.13 | BSD-2-Clause |
 | github.com/xi2/xz | v0.0.0-20171230120015-48954b6210f8 | Public domain |
 | golang.org/x/crypto | v0.62.0 | BSD-3-Clause |
@@ -694,7 +694,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## github.com/oschwald/maxminddb-golang/v2 v2.10.0 (ISC)
+## github.com/oschwald/maxminddb-golang/v2 v2.10.1 (ISC)
 
 ```
 ISC License
