@@ -33,7 +33,7 @@
 - **Protection against attacks:** web application firewall (ModSecurity + OWASP CRS) with per-site tuning, ClamAV malware scans with quarantine and a WordPress file check against the official checksums, an inbound firewall that opens only the ports HostZit uses, brute-force protection (fail2ban) with **Unblock**, an optional domain ownership check, and blocking by country for the panels, SSH/SFTP and websites.
 - **Billing and central consoles:** REST API for customers, packages, suspension, usage and single sign-on links; a read-only view with an event feed for monitoring, and a one-click connection to FullZit with tokens limited to its address.
 - **Server:** operating system and PHP updates from the panel, a Let's Encrypt certificate for the panels, notifications by mail, webhook or Telegram (limits hit, stopped services, disk almost full, waiting security updates, failed backups), and one overview of several HostZit servers.
-- **Security of the panel:** root work only through a small helper with a strict list of operations, two-factor sign-in (required for all customers or per package), company sign-in for admins (OpenID Connect), four-eyes approval for deleting customers and packages, roles, hash-chained audit log, signed self-updates.
+- **Security of the panel:** root work only through a small helper with a strict list of operations, two-factor sign-in with up to five authenticator apps, security keys and passkeys per account (required for all customers or per package), company sign-in for admins (OpenID Connect), four-eyes approval for deleting customers and packages, roles, hash-chained audit log, signed self-updates.
 
 ## Install
 

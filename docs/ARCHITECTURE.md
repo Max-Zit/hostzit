@@ -172,7 +172,7 @@ user guide (en + sr first, the rest falls back to English, like PassZit).
   site) — later.
 
 Security of the panels, as in the other products: HTTPS only, argon2id,
-TOTP 2FA with recovery codes (WebAuthn as in PassZit), 2FA mandatory for
+TOTP 2FA with recovery codes, several authenticator apps and WebAuthn security keys per account (user_factors, 0.17), 2FA mandatory for
 admins, roles (admin, operator read-only/support), sessions with idle
 timeout and a device list, CSRF via Origin/Sec-Fetch-Site, Secure/HttpOnly/
 SameSite cookies, login rate limits and lockouts with `--unblock-ip`, IP
