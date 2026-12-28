@@ -77,12 +77,14 @@ func (l *factorLab) signIn(t *testing.T, secret string) *client {
 // addApp adds an app through the page; it returns the new secret.
 func (l *factorLab) addApp(t *testing.T, c *client, name, existing string) string {
 	t.Helper()
-	m := secretRE.FindStringSubmatch(c.page("/account/2fa/add"))
-	if m == nil {
-		t.Fatal("no key on the add page")
-	}
+	c.page("/account/2fa/add")
 	l.tick()
-	st, body, loc := c.post("/account/2fa/add", url.Values{"name": {name}, "code": {l.codeOf(m[1])}, "current": {shopPW}, "existing_code": {l.codeOf(existing)}})
+	_, body1, _ := c.post("/account/2fa/add", url.Values{"name": {name}, "current": {shopPW}, "existing_code": {l.codeOf(existing)}})
+	m := secretRE.FindStringSubmatch(body1)
+	if m == nil {
+		t.Fatalf("no key after step 1: %s", flashOf(body1))
+	}
+	st, body, loc := c.post("/account/2fa/add", url.Values{"step": {"2"}, "code": {l.codeOf(m[1])}})
 	if st != http.StatusSeeOther || !strings.HasPrefix(loc, "/account") {
 		t.Fatalf("add %s: %d %s %s", name, st, loc, flashOf(body))
 	}
@@ -120,42 +122,55 @@ func TestSeveralAuthenticatorApps(t *testing.T) {
 		t.Fatal("no list of apps on the account page")
 	}
 
-	// the add page keeps its key for the session
-	m := secretRE.FindStringSubmatch(c.page("/account/2fa/add"))
-	if m == nil || secretRE.FindStringSubmatch(c.page("/account/2fa/add"))[1] != m[1] {
-		t.Fatal("the key changed between two views")
+	// step 1 shows no secret: the page alone (a stolen session) never sees it
+	if body := c.page("/account/2fa/add"); secretRE.MatchString(body) {
+		t.Fatal("the add page shows a key before the password and a code")
 	}
-	pending := m[1]
+	// step 2 without step 1: refused, no key in the answer
+	if st, body, _ := c.post("/account/2fa/add", url.Values{"step": {"2"}, "code": {"123456"}}); st == http.StatusSeeOther || secretRE.MatchString(body) {
+		t.Fatalf("step 2 without step 1: %d", st)
+	}
 	l.tick()
-	try := func(form url.Values) int {
-		st, _, _ := c.post("/account/2fa/add", form)
-		return st
-	}
-	good := url.Values{"name": {"Work phone"}, "code": {l.codeOf(pending)}, "current": {shopPW}, "existing_code": {l.codeOf(first)}}
+	step1 := url.Values{"name": {"Work phone"}, "current": {shopPW}, "existing_code": {l.codeOf(first)}}
 	for what, f := range map[string]func(url.Values){
 		"no existing code":    func(v url.Values) { v.Del("existing_code") },
 		"wrong existing code": func(v url.Values) { v.Set("existing_code", "000000") },
 		"wrong password":      func(v url.Values) { v.Set("current", "wrong password 1234") },
-		"wrong new code":      func(v url.Values) { v.Set("code", "000000") },
 		"no name":             func(v url.Values) { v.Set("name", "  ") },
+		"bidi in the name":    func(v url.Values) { v.Set("name", "Phone \u202egnp.exe") },
 	} {
 		v := url.Values{}
-		for k, x := range good {
+		for k, x := range step1 {
 			v[k] = append([]string(nil), x...)
 		}
 		f(v)
-		if st := try(v); st == http.StatusSeeOther {
-			t.Fatalf("%s: added", what)
+		if _, body, _ := c.post("/account/2fa/add", v); secretRE.MatchString(body) {
+			t.Fatalf("%s: step 1 passed", what)
 		}
+	}
+	l.tick()
+	step1.Set("existing_code", l.codeOf(first))
+	_, body, _ := c.post("/account/2fa/add", step1)
+	m := secretRE.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no key after step 1: %s", flashOf(body))
+	}
+	pending := m[1]
+	// a wrong code of the new app: refused, and the key is not shown again
+	if st, body, _ := c.post("/account/2fa/add", url.Values{"step": {"2"}, "code": {"000000"}}); st == http.StatusSeeOther || secretRE.MatchString(body) {
+		t.Fatalf("wrong new code: %d, key shown again: %v", st, secretRE.MatchString(body))
 	}
 	if n := len(l.factors(t)); n != 1 {
 		t.Fatalf("refused adds left %d apps", n)
 	}
 	l.tick()
-	good.Set("code", l.codeOf(pending))
-	good.Set("existing_code", l.codeOf(first))
-	if st, body, _ := c.post("/account/2fa/add", good); st != http.StatusSeeOther {
+	if st, body, _ := c.post("/account/2fa/add", url.Values{"step": {"2"}, "code": {l.codeOf(pending)}}); st != http.StatusSeeOther {
 		t.Fatalf("add: %d %s", st, flashOf(body))
+	}
+	// the pending key is gone: the same step 2 again adds nothing
+	l.tick()
+	if st, _, _ := c.post("/account/2fa/add", url.Values{"step": {"2"}, "code": {l.codeOf(pending)}}); st == http.StatusSeeOther {
+		t.Fatal("the pending key was used twice")
 	}
 	list := l.factors(t)
 	if len(list) != 2 || list[1].Name != "Work phone" {
@@ -224,9 +239,12 @@ func TestFactorSessionAndOwner(t *testing.T) {
 	ctx := context.Background()
 	first := auth.NewTOTPSecret()
 	c := l.enable(t, first)
-	m := secretRE.FindStringSubmatch(c.page("/account/2fa/add"))
+	c.page("/account/2fa/add")
+	l.tick()
+	_, body, _ := c.post("/account/2fa/add", url.Values{"name": {"Late"}, "current": {shopPW}, "existing_code": {l.codeOf(first)}})
+	m := secretRE.FindStringSubmatch(body)
 	if m == nil {
-		t.Fatal("no key")
+		t.Fatal("no key after step 1")
 	}
 	// the session ends (password change elsewhere) before the add arrives
 	var hash string
@@ -236,7 +254,7 @@ func TestFactorSessionAndOwner(t *testing.T) {
 	if _, err := l.e.st.Pool().Exec(ctx, `DELETE FROM sessions WHERE token_hash=$1`, hash); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.e.st.AddTOTPFactor(ctx, l.cust.UserID, hash, "Late", 1); err != store.ErrSessionGone {
+	if _, err := l.e.st.AddTOTPFactor(ctx, l.cust.UserID, hash, m[1], 1); err != store.ErrSessionGone {
 		t.Fatalf("add from an ended session: %v", err)
 	}
 	// another user's app id
@@ -313,7 +331,26 @@ func TestStaffFactorList(t *testing.T) {
 	if !strings.Contains(body, `id="factors"`) || strings.Contains(body, "/account/2fa/off") {
 		t.Fatal("admin account page: no list, or a switch-off")
 	}
-	if m := secretRE.FindStringSubmatch(a.page("/account/2fa/add")); m == nil {
+	if body := a.page("/account/2fa/add"); !strings.Contains(body, `name="existing_code"`) {
 		t.Fatal("no add page in the admin panel")
+	}
+}
+
+// M1 review: switching two-factor sign-in off needs a code too, not only
+// the password; an answer of a key without an open challenge is not a try.
+func TestTwoFactorOffNeedsCode(t *testing.T) {
+	l := newFactorLab(t)
+	secret := auth.NewTOTPSecret()
+	c := l.enable(t, secret)
+	c.post("/account/2fa/off", url.Values{"current": {shopPW}})
+	if n := len(l.factors(t)); n != 1 {
+		t.Fatal("switched off with the password alone")
+	}
+	l.tick()
+	if st, _, loc := c.post("/account/2fa/off", url.Values{"current": {shopPW}, "existing_code": {l.codeOf(secret)}}); st != http.StatusSeeOther || !strings.HasPrefix(loc, "/login") {
+		t.Fatalf("switch off with password and code: %d %s", st, loc)
+	}
+	if n := len(l.factors(t)); n != 0 {
+		t.Fatalf("%d factors after switching off", n)
 	}
 }

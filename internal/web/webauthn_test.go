@@ -173,3 +173,21 @@ func TestSecurityKeys(t *testing.T) {
 		t.Fatalf("%d keys after removing", len(keys))
 	}
 }
+
+func TestKeyAnswerWithoutChallengeIsNotATry(t *testing.T) {
+	l := newFactorLab(t)
+	secret := auth.NewTOTPSecret()
+	l.enable(t, secret)
+	d, _ := l.hostClient(t)
+	d.post("/login", url.Values{"username": {"shop"}, "password": {shopPW}})
+	for i := 0; i < 8; i++ {
+		if st, _ := d.postJSON("/login/2fa/key/finish", map[string]string{"id": "x", "client_data": "x", "authenticator_data": "x", "signature": "x"}); st != http.StatusBadRequest {
+			t.Fatalf("answer %d without a challenge: %d", i, st)
+		}
+	}
+	// the sign-in is still open: the code works
+	l.tick()
+	if st, _, loc := d.post("/login/2fa", url.Values{"code": {l.codeOf(secret)}}); st != http.StatusSeeOther || strings.HasPrefix(loc, "/login") {
+		t.Fatalf("code after answers without a challenge: %d %s", st, loc)
+	}
+}

@@ -153,10 +153,16 @@ func parseCOSEKey(b []byte) ([]byte, int, error) {
 		pub = ed25519.PublicKey(x)
 	case kty == 3 && alg == AlgRS256:
 		n, e := bytesOf(m, -1), bytesOf(m, -2)
-		if len(n) < 256 || len(e) == 0 || len(e) > 4 {
+		// 2048 to 4096 bits without a leading zero, an odd exponent of at
+		// least 3: a giant key would cost CPU at every sign-in
+		if len(n) < 256 || len(n) > 512 || n[0] == 0 || len(e) == 0 || len(e) > 4 {
 			return nil, 0, errors.New("unsupported RSA key")
 		}
-		pub = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+		ex := new(big.Int).SetBytes(e).Int64()
+		if ex < 3 || ex%2 == 0 {
+			return nil, 0, errors.New("unsupported RSA exponent")
+		}
+		pub = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(ex)}
 	default:
 		return nil, 0, errors.New("unsupported key type")
 	}
@@ -171,10 +177,10 @@ type Registration struct {
 	AttestationObject string `json:"attestation"`
 }
 
-// VerifyRegistration checks a new credential and returns it. Only the
-// "none" attestation format is accepted together with self-made ones
-// ("packed" without a certificate); HostZit does not need to know the
-// make of the key.
+// VerifyRegistration checks a new credential and returns it. The
+// attestation statement is not read or trusted (the browser is asked for
+// "none"): HostZit does not need to know the make of the key, and the
+// public key comes from the signed authenticator data either way.
 func VerifyRegistration(reg Registration, challenge []byte, rpID string, origins []string) (*Credential, error) {
 	cd, err := B64.DecodeString(reg.ClientDataJSON)
 	if err != nil {

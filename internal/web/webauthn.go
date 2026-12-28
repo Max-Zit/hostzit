@@ -146,7 +146,7 @@ func (s *Server) handleKeyBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := store.CleanFactorName(r.FormValue("name"))
 	if err != nil {
-		keyError(w, http.StatusBadRequest, translate(lang, err.Error()))
+		keyError(w, http.StatusBadRequest, translate(lang, factorMessage(s, r, err)))
 		return
 	}
 	list, err := s.store.Factors(r.Context(), u.ID)
@@ -159,7 +159,7 @@ func (s *Server) handleKeyBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.confirmFactorChange(r, u); err != nil {
-		keyError(w, s.factorStatus(w, err), translate(lang, err.Error()))
+		keyError(w, s.factorStatus(w, err), translate(lang, factorMessage(s, r, err)))
 		return
 	}
 	keys, err := s.store.Keys(r.Context(), u.ID)
@@ -206,10 +206,10 @@ func (s *Server) handleKeyFinish(w http.ResponseWriter, r *http.Request) {
 	k := store.Key{Name: ch.name, CredID: webauthn.B64.EncodeToString(cred.ID), PublicKey: cred.PublicKey, Alg: cred.Alg, SignCount: cred.SignCount, RPID: rp}
 	if _, err := s.store.AddKeyFactor(r.Context(), u.ID, x.Hash, k); err != nil {
 		if errors.Is(err, store.ErrSessionGone) {
-			keyError(w, http.StatusUnauthorized, translate(lang, err.Error()))
+			keyError(w, http.StatusUnauthorized, translate(lang, factorMessage(s, r, err)))
 			return
 		}
-		keyError(w, http.StatusConflict, translate(lang, err.Error()))
+		keyError(w, http.StatusConflict, translate(lang, factorMessage(s, r, err)))
 		return
 	}
 	s.audit(r, "2fa.factor.add", "user:"+u.Username, "security key %q added for %s", ch.name, rp)
@@ -291,21 +291,28 @@ func (s *Server) handleLoginKeyFinish(w http.ResponseWriter, r *http.Request) {
 		end()
 		return
 	}
-	if tried, err := s.store.CountSessionCode(r.Context(), x.Hash); errors.Is(err, store.ErrNotFound) || tried > maxSessionCodes {
+	// no open challenge (expired, or the browser sent the answer twice):
+	// nothing was tried, so nothing is counted
+	ch, ok := s.keyChallenges.take(x.Hash, "login", s.now())
+	if !ok {
+		keyError(w, http.StatusBadRequest, translate(lang, "This took too long. Use the security key again."))
+		return
+	}
+	tried, err := s.store.CountSessionCode(r.Context(), x.Hash)
+	if errors.Is(err, store.ErrNotFound) || tried > maxSessionCodes {
 		end()
 		return
 	} else if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	ch, ok := s.keyChallenges.take(x.Hash, "login", s.now())
 	keys, rp, origin, err := s.keysHere(r, u)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	var used *store.Key
-	if ok {
+	{
 		for i := range keys {
 			k := &keys[i]
 			if k.CredID != q.ID {
@@ -328,6 +335,10 @@ func (s *Server) handleLoginKeyFinish(w http.ResponseWriter, r *http.Request) {
 	if used == nil {
 		s.guard.fail(r.Context(), ip, panelOf(r), u.Username, "security key")
 		s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "security key refused")
+		if tried >= maxSessionCodes { // like the code page: the fifth wrong try ends the sign-in
+			end()
+			return
+		}
 		keyError(w, http.StatusUnauthorized, translate(lang, "The security key was not accepted."))
 		return
 	}

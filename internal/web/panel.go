@@ -803,17 +803,15 @@ func (s *Server) handleAccount2FAOff(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/account", "Two-factor sign-in is required on this server.")
 		return
 	}
-	// blocked or throttled: refused before the password is checked
-	if s.guardBlocked(r, u) {
-		s.redirectErr(w, r, "/account", errStepUpBlocked.Error())
-		return
-	}
-	if err := s.verifyOwnPassword(r, u, r.FormValue("current")); errors.Is(err, errWrongPassword) {
-		s.guard.fail(r.Context(), clientIP(r), panelOf(r), u.Username, "2fa off")
-		s.redirectErr(w, r, "/account", "The current password is wrong.")
-		return
-	} else if err != nil {
-		s.redirectErr(w, r, "/account", err.Error())
+	// the same proof as removing one factor (M1): the current password and
+	// a code of an app (or a recovery code); a session alone, even with the
+	// password, does not take the second factor away
+	if _, err := s.confirmFactorChange(r, u); err != nil {
+		if errors.Is(err, errFactorAdmin) {
+			s.forbidden(w, r)
+			return
+		}
+		s.redirectErr(w, r, "/account#factors", factorMessage(s, r, err))
 		return
 	}
 	if err := s.store.ResetTwoFactor(r.Context(), u.ID); err != nil {

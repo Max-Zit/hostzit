@@ -463,7 +463,7 @@ func TestConfirmationsCheckTheBlockFirst(t *testing.T) {
 	if _, err := e.st.CheckPassword(ctx, "shop", "shop password 123"); err != nil {
 		t.Fatal("the password changed while blocked")
 	}
-	if st, _, loc := post("/account/2fa/off", url.Values{"current": {"shop password 123"}}); st != http.StatusSeeOther || loc != "/account" {
+	if st, _, loc := post("/account/2fa/off", url.Values{"current": {"shop password 123"}, "existing_code": {"123456"}}); st != http.StatusSeeOther || !strings.HasPrefix(loc, "/account") {
 		t.Fatalf("2fa off while blocked: %d %s", st, loc)
 	}
 	if st, body, _ := post("/account/recovery", url.Values{"code": {"123456"}}); st != http.StatusTooManyRequests || !strings.Contains(body, "Too many failed attempts") {

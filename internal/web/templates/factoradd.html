@@ -2,17 +2,29 @@
 {{define "content"}}
 <h1>{{.T "Add an authenticator app"}}</h1>
 <section class="panel">
-<p class="muted">{{.T "Scan the code with the new authenticator app (Microsoft Authenticator, Google Authenticator, Authy, 1Password, Bitwarden …). Your other apps keep working."}}</p>
+{{if eq .Data.Step 2}}
+{{with .Data.QR}}
+<p class="muted">{{$.T "Scan the code with the new authenticator app (Microsoft Authenticator, Google Authenticator, Authy, 1Password, Bitwarden …). Your other apps keep working."}}</p>
 <div class="enroll">
-  {{with .Data.QR}}{{template "qr" .}}{{end}}
-  <div><p class="small muted">{{.T "Or enter this key by hand:"}}</p><p><code class="secret" data-copy-text>{{.Data.Secret}}</code></p></div>
+  {{template "qr" .}}
+  <div><p class="small muted">{{$.T "Or enter this key by hand:"}}</p><p><code class="secret" data-copy-text>{{$.Data.Secret}}</code></p></div>
 </div>
+{{else}}
+<p class="muted">{{.T "Enter the code that the new app shows. If you did not scan the code yet, start again."}}</p>
+{{end}}
+<form method="post" action="/account/2fa/add" class="stack">
+  <input type="hidden" name="step" value="2">
+  <label>{{.T "Code from the new app"}}<input name="code" required autofocus inputmode="numeric" autocomplete="off" maxlength="7" class="code" placeholder="123456"></label>
+  <div class="row"><button class="primary">{{template "icon" "plus"}}{{.T "Add the app"}}</button> <a class="btn ghost" href="/account/2fa/add">{{.T "Start again"}}</a></div>
+</form>
+{{else}}
+<p class="muted">{{.T "Confirm with your password and a code of an app you already have. The new key is shown after that."}}</p>
 <form method="post" action="/account/2fa/add" class="stack">
   <label>{{.T "Name"}}<input name="name" required maxlength="60" value="{{.Data.Name}}" placeholder="{{.T "for example: work phone"}}"></label>
-  <label>{{.T "Code from the new app"}}<input name="code" required inputmode="numeric" autocomplete="off" maxlength="7" class="code" placeholder="123456"></label>
   <label>{{.T "Current password"}}<input type="password" name="current" required autocomplete="current-password"></label>
   <label>{{.T "Code from one of your apps, or a recovery code"}}<input name="existing_code" required autocomplete="one-time-code" maxlength="10" class="code" placeholder="123456"><small>{{.T "An open browser alone cannot add an app: the password and a code of an app you already have confirm it."}}</small></label>
-  <div class="row"><button class="primary">{{template "icon" "plus"}}{{.T "Add the app"}}</button> <a class="btn ghost" href="/account#factors">{{.T "Cancel"}}</a></div>
+  <div class="row"><button class="primary">{{.T "Continue"}}</button> <a class="btn ghost" href="/account#factors">{{.T "Cancel"}}</a></div>
 </form>
+{{end}}
 </section>
 {{end}}

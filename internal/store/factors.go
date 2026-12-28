@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/max-zit/hostzit/internal/auth"
 )
@@ -53,10 +57,17 @@ type Factor struct {
 func CleanFactorName(name string) (string, error) {
 	name = strings.Join(strings.Fields(name), " ")
 	if name == "" {
-		return "", errors.New("enter a name, for example the phone it is on")
+		return "", errFactorNameEmpty
 	}
-	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 60 || strings.ContainsRune(name, 0) {
-		return "", errors.New("the name can have at most 60 characters")
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 60 {
+		return "", errFactorNameLong
+	}
+	// control and format characters (NUL, bidi overrides …) could make a
+	// name look like another one in the list, the audit and the mails
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return "", ErrFactorNameChars
+		}
 	}
 	return name, nil
 }
@@ -227,34 +238,65 @@ func (s *Store) TOTPCodeUsed(ctx context.Context, userID int64, code string, now
 	return false
 }
 
+// PendingTTL is how long the second step of adding an app may take after
+// the password and an existing code were confirmed.
+const PendingTTL = 10 * time.Minute
+
+type pendingApp struct {
+	Secret string `json:"s"`
+	Name   string `json:"n"`
+	At     int64  `json:"t"`
+}
+
 // SetPendingFactor stores the secret of an authenticator app being added
-// in this session (replacing an earlier one of the same session).
-func (s *Store) SetPendingFactor(ctx context.Context, sessionHash, secret string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE sessions SET pending_totp=$2 WHERE token_hash=$1 AND stage='full'`, sessionHash, s.box.seal(pendingPurpose, secret))
+// in this session, after the password and a code of an existing factor
+// were confirmed (replacing an earlier one; "" clears it).
+func (s *Store) SetPendingFactor(ctx context.Context, sessionHash, secret, name string) error {
+	v := ""
+	if secret != "" {
+		b, _ := json.Marshal(pendingApp{Secret: secret, Name: name, At: s.now().Unix()}) // #nosec G117 -- sealed (AES-GCM) on the next line before it is stored
+		v = s.box.seal(pendingPurpose, string(b))
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE sessions SET pending_totp=$2 WHERE token_hash=$1 AND stage='full'`, sessionHash, v)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrSessionGone
 	}
 	return err
 }
 
-// PendingFactor returns the secret being added in this session ("" when none).
-func (s *Store) PendingFactor(ctx context.Context, sessionHash string) (string, error) {
-	var sealed string
-	if err := s.db.QueryRow(ctx, `SELECT pending_totp FROM sessions WHERE token_hash=$1`, sessionHash).Scan(&sealed); err != nil {
-		return "", notFound(err)
+// openPending reads a pending app; an expired or unreadable one is none.
+func (s *Store) openPending(sealed string) (pendingApp, bool) {
+	var p pendingApp
+	raw, err := s.box.open(pendingPurpose, sealed)
+	if err != nil || raw == "" || json.Unmarshal([]byte(raw), &p) != nil || p.Secret == "" {
+		return pendingApp{}, false
 	}
-	return s.box.open(pendingPurpose, sealed)
+	if s.now().Sub(time.Unix(p.At, 0)) > PendingTTL {
+		return pendingApp{}, false
+	}
+	return p, true
 }
 
-// AddTOTPFactor turns the pending secret of the session into a new
+// PendingFactor returns the secret and name of the app being added in this
+// session ("" when none or expired).
+func (s *Store) PendingFactor(ctx context.Context, sessionHash string) (string, string, error) {
+	var sealed string
+	if err := s.db.QueryRow(ctx, `SELECT pending_totp FROM sessions WHERE token_hash=$1`, sessionHash).Scan(&sealed); err != nil {
+		return "", "", notFound(err)
+	}
+	p, ok := s.openPending(sealed)
+	if !ok {
+		return "", "", nil
+	}
+	return p.Secret, p.Name, nil
+}
+
+// AddTOTPFactor turns the pending app of the session into a new
 // authenticator app. The session is checked again inside the same
 // transaction: a session that ended meanwhile (password change, sign-out,
-// reset) adds nothing. step is the step of the code the new app showed.
-func (s *Store) AddTOTPFactor(ctx context.Context, userID int64, sessionHash, name string, step int64) (int64, error) {
-	name, err := CleanFactorName(name)
-	if err != nil {
-		return 0, err
-	}
+// reset) adds nothing; secret must be the one whose code was checked, and
+// step is the step of that code.
+func (s *Store) AddTOTPFactor(ctx context.Context, userID int64, sessionHash, secret string, step int64) (int64, error) {
 	tx, err := s.lockUser(ctx, userID)
 	if err != nil {
 		return 0, err
@@ -268,12 +310,13 @@ func (s *Store) AddTOTPFactor(ctx context.Context, userID int64, sessionHash, na
 	} else if err != nil {
 		return 0, err
 	}
-	secret, err := s.box.open(pendingPurpose, sealed)
+	p, ok := s.openPending(sealed)
+	if !ok || subtle.ConstantTimeCompare([]byte(p.Secret), []byte(secret)) != 1 {
+		return 0, ErrNoPending
+	}
+	name, err := CleanFactorName(p.Name)
 	if err != nil {
 		return 0, err
-	}
-	if secret == "" {
-		return 0, ErrNoPending
 	}
 	var enabled bool
 	var n int
@@ -281,7 +324,7 @@ func (s *Store) AddTOTPFactor(ctx context.Context, userID int64, sessionHash, na
 		return 0, err
 	}
 	if !enabled || n == 0 {
-		return 0, errors.New("set up two-factor sign-in first")
+		return 0, errNoTwoFactor
 	}
 	if n >= MaxFactors {
 		return 0, ErrTooManyFactors
@@ -350,6 +393,9 @@ func (s *Store) RemoveFactor(ctx context.Context, userID, id int64, sessionHash 
 
 // ---- security keys and passkeys (WebAuthn)
 
+// ErrFactorNameChars refuses invisible characters in a name.
+var ErrFactorNameChars = errors.New("the name cannot contain control characters")
+
 // ErrKeyExists refuses a key that is registered already.
 var ErrKeyExists = errors.New("this security key is registered already")
 
@@ -413,7 +459,7 @@ func (s *Store) AddKeyFactor(ctx context.Context, userID int64, sessionHash stri
 		return 0, err
 	}
 	if !enabled || n == 0 {
-		return 0, errors.New("set up two-factor sign-in first")
+		return 0, errNoTwoFactor
 	}
 	if n >= MaxFactors {
 		return 0, ErrTooManyFactors
@@ -429,6 +475,10 @@ func (s *Store) AddKeyFactor(ctx context.Context, userID int64, sessionHash stri
 	if err := tx.QueryRow(ctx, `INSERT INTO user_factors (user_id, kind, name, cred_id, public_key, alg, sign_count, rp_id, created_at)
 		VALUES ($1,'webauthn',$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
 		userID, name, k.CredID, k.PublicKey, k.Alg, int64(k.SignCount), k.RPID, s.now()).Scan(&id); err != nil {
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "23505" {
+			return 0, ErrKeyExists // the same key added by another account at the same moment
+		}
 		return 0, err
 	}
 	return id, tx.Commit(ctx)
@@ -454,4 +504,16 @@ func (s *Store) UseKey(ctx context.Context, userID, factorID int64, count uint32
 		return false, nil
 	}
 	return true, tx.Commit(ctx)
+}
+
+var (
+	errFactorNameEmpty = errors.New("enter a name, for example the phone it is on")
+	errFactorNameLong  = errors.New("the name can have at most 60 characters")
+	errNoTwoFactor     = errors.New("set up two-factor sign-in first")
+)
+
+// IsFactorNameError reports the refusals of CleanFactorName and of a
+// change before two-factor sign-in exists (texts meant for the page).
+func IsFactorNameError(err error) bool {
+	return errors.Is(err, errFactorNameEmpty) || errors.Is(err, errFactorNameLong) || errors.Is(err, ErrFactorNameChars) || errors.Is(err, errNoTwoFactor)
 }

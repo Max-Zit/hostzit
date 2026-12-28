@@ -45,7 +45,7 @@
   <p class="mt row">{{if lt (len .Data.Factors) 5}}<a class="btn secondary" href="/account/2fa/add">{{template "icon" "plus"}}{{.T "Add an authenticator app"}}</a> <a class="btn secondary" href="/account/2fa/key">{{template "icon" "key"}}{{.T "Add a security key"}}</a>{{else}}<span class="muted">{{.T "An account can have at most 5 second factors."}}</span>{{end}}</p>
   <p class="small muted">{{.T "Each app and each key has its own secret, so a lost phone or key is removed alone. The last authenticator app cannot be removed; security keys and passkeys work only on the address they were added on."}}</p>
   {{if not .IsAdminPanel}}
-  <form method="post" action="/account/2fa/off" class="row mt" data-confirm="{{.T "Switch off two-factor sign-in?"}}"><input type="password" name="current" required autocomplete="current-password" placeholder="{{.T "Current password"}}" aria-label="{{.T "Current password"}}"><button class="ghost">{{.T "Switch off"}}</button></form>
+  <form method="post" action="/account/2fa/off" class="row mt" data-confirm="{{.T "Switch off two-factor sign-in?"}}"><input type="password" name="current" required autocomplete="current-password" placeholder="{{.T "Current password"}}" aria-label="{{.T "Current password"}}"><input name="existing_code" required autocomplete="one-time-code" maxlength="10" class="code" placeholder="123456" aria-label="{{.T "Code from one of your apps, or a recovery code"}}"><button class="ghost">{{.T "Switch off"}}</button></form>
   {{end}}
 </section>
 {{else if not .IsAdminPanel}}

@@ -74,14 +74,18 @@ func (s *Server) confirmFactorChange(r *http.Request, u *store.User) (string, er
 }
 
 type addFactorData struct {
+	Step   int // 1: confirm with the password and a code; 2: scan and enter the new code
 	Secret string
 	QR     *auth.QR
 	Name   string
 	Count  int
 }
 
-// handleFactorAdd adds another authenticator app to an account that has
-// two-factor sign-in already.
+// handleFactorAdd adds another authenticator app in two steps. Step 1
+// asks for the name, the current password and a code of an existing
+// factor; only then a new secret is made and shown (step 2), so a session
+// alone (a stolen cookie) never sees the secret of an app the user adds.
+// The secret lives in the session for PendingTTL; a GET starts again.
 func (s *Server) handleFactorAdd(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	x := sessionFrom(r)
@@ -102,48 +106,61 @@ func (s *Server) handleFactorAdd(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/account#factors", store.ErrTooManyFactors.Error())
 		return
 	}
-	d := &addFactorData{Name: r.FormValue("name"), Count: len(list)}
+	d := &addFactorData{Step: 1, Name: r.FormValue("name"), Count: len(list)}
 	p := &Page{Title: "Add an authenticator app", Nav: "account", Data: d}
-	secret, err := s.store.PendingFactor(r.Context(), x.Hash)
+	if r.Method != http.MethodPost {
+		// a new start: an earlier secret of this session is dropped
+		if err := s.store.SetPendingFactor(r.Context(), x.Hash, "", ""); err != nil && !errors.Is(err, store.ErrSessionGone) {
+			s.serverError(w, r, err)
+			return
+		}
+		s.render(w, r, http.StatusOK, "factoradd", p)
+		return
+	}
+	fail := func(status int, err error) {
+		p.Error = p.T(factorMessage(s, r, err))
+		s.render(w, r, status, "factoradd", p)
+	}
+	if r.FormValue("step") != "2" {
+		name, err := store.CleanFactorName(r.FormValue("name"))
+		if err != nil {
+			fail(http.StatusBadRequest, err)
+			return
+		}
+		if _, err := s.confirmFactorChange(r, u); err != nil {
+			fail(s.factorStatus(w, err), err)
+			return
+		}
+		secret := auth.NewTOTPSecret()
+		if err := s.store.SetPendingFactor(r.Context(), x.Hash, secret, name); err != nil {
+			fail(http.StatusBadRequest, err)
+			return
+		}
+		d.Step, d.Name, d.Secret = 2, name, secret
+		d.QR, _ = auth.QRFor(auth.TOTPURI(secret, u.Username))
+		s.render(w, r, http.StatusOK, "factoradd", p)
+		return
+	}
+	// step 2: the code of the new app. The secret is never shown again
+	// here (a wrong code answers without it), so this step leaks nothing
+	// to a session that did not pass step 1.
+	secret, name, err := s.store.PendingFactor(r.Context(), x.Hash)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	if secret == "" {
-		secret = auth.NewTOTPSecret()
-		if err := s.store.SetPendingFactor(r.Context(), x.Hash, secret); err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-	}
-	d.Secret = secret
-	d.QR, _ = auth.QRFor(auth.TOTPURI(secret, u.Username))
-	if r.Method != http.MethodPost {
-		s.render(w, r, http.StatusOK, "factoradd", p)
+		fail(http.StatusBadRequest, store.ErrNoPending)
 		return
 	}
-	fail := func(status int, err error) {
-		p.Error = p.T(err.Error())
-		s.render(w, r, status, "factoradd", p)
-	}
-	name, err := store.CleanFactorName(r.FormValue("name"))
-	if err != nil {
-		fail(http.StatusBadRequest, err)
-		return
-	}
-	// the new app's code first: a wrong phone clock is a slip, it costs
-	// neither a password attempt nor a code of the existing app
+	d.Step, d.Name = 2, name
+	// a wrong phone clock is a slip: it costs no attempt
 	step, ok := auth.TOTPVerify(secret, r.FormValue("code"), s.now(), 0)
 	if !ok {
 		fail(http.StatusBadRequest, errNewAppCode)
 		return
 	}
-	how, err := s.confirmFactorChange(r, u)
-	if err != nil {
-		fail(s.factorStatus(w, err), err)
-		return
-	}
-	if _, err := s.store.AddTOTPFactor(r.Context(), u.ID, x.Hash, name, step); err != nil {
+	if _, err := s.store.AddTOTPFactor(r.Context(), u.ID, x.Hash, secret, step); err != nil {
 		if errors.Is(err, store.ErrSessionGone) {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
@@ -151,10 +168,26 @@ func (s *Server) handleFactorAdd(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, err)
 		return
 	}
-	s.audit(r, "2fa.factor.add", "user:"+u.Username, "authenticator app %q added (confirmed with the password and a %s)", name, how)
+	s.audit(r, "2fa.factor.add", "user:"+u.Username, "authenticator app %q added (confirmed with the password and an existing factor)", name)
 	s.mailFactorChange(r, u, "An authenticator app was added to your account",
 		fmt.Sprintf("The authenticator app %q was added to your account %s from the address %s.", name, u.Username, clientIP(r)))
 	s.redirect(w, r, "/account#factors", "Authenticator app added.")
+}
+
+// factorMessage is what the page says about a refused change: the known
+// refusals as they are, anything else (a database error) only in the log.
+func factorMessage(s *Server, r *http.Request, err error) string {
+	for _, known := range []error{store.ErrTooManyFactors, store.ErrLastFactor, store.ErrSessionGone, store.ErrNoPending, store.ErrKeyExists, store.ErrFactorNameChars,
+		errFactorCode, errNewAppCode, errFactorAdmin, errFactorPassword, errStepUpBlocked, errSignInBusy} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	if store.IsFactorNameError(err) {
+		return err.Error()
+	}
+	s.log.Warn("second factor change failed", "path", r.URL.Path, "err", err)
+	return "The change could not be saved. Try again."
 }
 
 // factorID reads the {id} of a factor route.
@@ -179,7 +212,7 @@ func (s *Server) handleFactorRename(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	} else if err != nil {
-		s.redirectErr(w, r, "/account#factors", err.Error())
+		s.redirectErr(w, r, "/account#factors", factorMessage(s, r, err))
 		return
 	}
 	s.audit(r, "2fa.factor.rename", "user:"+u.Username, "authenticator app %d renamed", id)
@@ -226,7 +259,7 @@ func (s *Server) handleFactorRemove(w http.ResponseWriter, r *http.Request) {
 			s.forbidden(w, r)
 			return
 		}
-		s.redirectErr(w, r, "/account#factors", err.Error())
+		s.redirectErr(w, r, "/account#factors", factorMessage(s, r, err))
 		return
 	}
 	name, err := s.store.RemoveFactor(r.Context(), u.ID, id, sessionFrom(r).Hash)
@@ -238,7 +271,7 @@ func (s *Server) handleFactorRemove(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	case err != nil:
-		s.redirectErr(w, r, "/account#factors", err.Error())
+		s.redirectErr(w, r, "/account#factors", factorMessage(s, r, err))
 		return
 	}
 	s.audit(r, "2fa.factor.remove", "user:"+u.Username, "second factor %q (%s) removed (confirmed with the password and a %s)", name, target.Kind, how)
